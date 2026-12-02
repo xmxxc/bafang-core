@@ -4,8 +4,8 @@ import { fetchLinkedEtfCode, fetchVerifiedEtfCode } from './eastmoney';
 import type { EstimateServiceDeps } from './estimates';
 import type { SourceEstimate } from './estimate-sources';
 import { stale } from './holdings';
-import { fetchTencentQuotes } from './tencent';
-import { fetchThsIntraday, type ThsIntradayPoint } from './ths';
+import { fetchTencentIntraday, fetchTencentQuotes } from './tencent';
+import { fetchThsIntraday } from './ths';
 import { fetchThsQuote } from './ths';
 import type { Quote } from './quote';
 import { formatNav } from './estimate-sources';
@@ -37,6 +37,11 @@ export interface IntradayEstimate {
   calculation: Calculation | null;
   points: { time: string; changePercent: number; value: string }[];
   coverage: { returnedPoints: number; omittedPoints: number };
+}
+/** One minute of a component series; THS and Tencent share this shape. */
+interface IntradayPoint {
+  time: Date;
+  changePercent: number;
 }
 interface Component {
   symbol: string;
@@ -252,29 +257,68 @@ export function createCalculatedEstimates(deps: EstimateServiceDeps) {
       // Each series is judged at the moment it was observed: its own labels may not be later
       // than that moment, and it must still be the request's Shanghai day. Another, slower
       // series never extends this bound.
-      const observed = await Promise.all(
-        model.items.map(async (item) => {
-          const symbol = item.symbol.replace(/^sh/, 'hs_').replace(/^sz/, 'sz_');
-          const points = await fetchThsIntraday(deps.upstream, symbol);
+      const usable = (points: readonly IntradayPoint[], observedAt: Date) =>
+        new Map(
+          points
+            .filter(
+              (point) => point.time <= observedAt && shanghaiDate(point.time) === result.tradeDate,
+            )
+            .map((point) => [point.time.getTime(), point]),
+        );
+      type Observed =
+        { points: Map<number, IntradayPoint>; source: 'ths' | 'tencent' } | 'next_day';
+      // THS first; per component, a THS failure (transport, protocol, inconsistent snapshot)
+      // or a series that is not the request day falls back to Tencent minutes. If both fail,
+      // the original outcome stands: a THS error still fails the request, a THS series without
+      // usable points of the day leaves the component without labels.
+      async function componentSeries(item: Component): Promise<Observed> {
+        const thsSymbol = item.symbol.replace(/^sh/, 'hs_').replace(/^sz/, 'sz_');
+        let thsError: UpstreamError | null = null;
+        let thsPoints = new Map<number, IntradayPoint>();
+        try {
+          const points = await fetchThsIntraday(deps.upstream, thsSymbol);
           const observedAt = deps.clock.now();
-          if (shanghaiDate(observedAt) !== result.tradeDate) return null;
-          const usable = new Map(
-            points
-              .filter(
-                (point) =>
-                  point.time <= observedAt && shanghaiDate(point.time) === result.tradeDate,
-              )
-              .map((point) => [point.time.getTime(), point]),
+          if (shanghaiDate(observedAt) !== result.tradeDate) return 'next_day';
+          thsPoints = usable(points, observedAt);
+          const today =
+            points.length > 0 && points.every((p) => shanghaiDate(p.time) === result.tradeDate);
+          if (today && thsPoints.size > 0) return { points: thsPoints, source: 'ths' };
+        } catch (error) {
+          if (!(error instanceof UpstreamError)) throw error;
+          console.warn('[bafang-core] ths intraday failed', thsSymbol, error.kind, error.message);
+          thsError = error;
+        }
+        try {
+          const tencent = await fetchTencentIntraday(deps.upstream, item.symbol);
+          const observedAt = deps.clock.now();
+          if (shanghaiDate(observedAt) !== result.tradeDate) return 'next_day';
+          // The trusted quote must be current when observed, for the request day.
+          if (
+            tencent.date !== result.tradeDate ||
+            tencent.quote.tradeDate !== result.tradeDate ||
+            stale(tencent.quote, observedAt, deps.calendar)
+          )
+            throw new UpstreamError('bad_response', 'tencent minute is not current');
+          const points = usable(tencent.points, observedAt);
+          if (points.size > 0) return { points, source: 'tencent' };
+        } catch (error) {
+          if (!(error instanceof UpstreamError)) throw error;
+          console.warn(
+            '[bafang-core] tencent intraday failed',
+            item.symbol,
+            error.kind,
+            error.message,
           );
-          return usable;
-        }),
-      );
+        }
+        if (thsError) throw thsError;
+        return { points: thsPoints, source: 'ths' };
+      }
+      const observed = await Promise.all(model.items.map(componentSeries));
       // A series observed after the Shanghai date changed belongs to a previous day: no points,
       // and the old day's NAV base is not re-applied to it.
-      const series = observed.filter(
-        (points): points is Map<number, ThsIntradayPoint> => points !== null,
-      );
-      if (series.length !== observed.length) return result;
+      if (observed.some((entry) => entry === 'next_day')) return result;
+      const picked = observed as Exclude<Observed, 'next_day'>[];
+      const series = picked.map((entry) => entry.points);
       const labels = new Set(series.flatMap((points) => [...points.keys()]));
       for (const at of [...labels].sort((a, b) => a - b)) {
         if (!series.every((points) => points.has(at))) {
@@ -292,8 +336,10 @@ export function createCalculatedEstimates(deps: EstimateServiceDeps) {
         else result.coverage.omittedPoints++;
       }
       result.coverage.returnedPoints = result.points.length;
-      // Every returned point uses every THS series; an empty result is not a success.
-      if (result.points.length > 0) deps.upstream.recordSuccess?.('ths');
+      // Every returned point uses every component series; an empty result is not a success.
+      const sources = new Set(picked.map((entry) => entry.source));
+      if (result.points.length > 0)
+        for (const source of sources) deps.upstream.recordSuccess?.(source);
       result.status = result.points.length ? 'estimated' : 'unavailable';
       result.calculation = {
         method: model.method,
@@ -301,6 +347,8 @@ export function createCalculatedEstimates(deps: EstimateServiceDeps) {
         disclosedWeightPercent: model.disclosedWeightPercent,
         parentEtfCode: model.parentEtfCode,
         quoteTimeEnd: result.points.at(-1)?.time ?? null,
+        // Which minute source backs the series: THS, Tencent, or mixed across components.
+        quoteSource: sources.size > 1 ? 'mixed' : [...sources][0],
       };
       return result;
     },

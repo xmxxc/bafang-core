@@ -6,6 +6,7 @@ import { UpstreamError } from '../../src/market/upstream';
 import { loadTradingCalendar, type TradingCalendar } from '../../src/trading-calendar';
 import { importHolidays } from '../../src/trading-calendar/holidays';
 import cn2026 from '../../data/holidays/2026.json';
+import intraday20261202 from '../fixtures/upstream/intraday/2026-12-02.json';
 import { RecordedUpstream, sample, type Replay } from '../support/recorded-upstream';
 import { createTestSchema, dropTestSchema, type TestSchema } from '../support/test-db';
 import type { EstimateBatchResponse } from '../../src/routes/estimates';
@@ -52,6 +53,7 @@ class ReplayControls {
   baseInfo: string | null = null;
   snapshotPrice = '101';
   thsFault = false;
+  tencentMinutes: Record<string, string> = {};
   replay: Replay = (url) => {
     if (url.hostname === this.fault) return new UpstreamError('timeout', 'synthetic failure');
     if (['fundcomapi.tiantianfunds.com', 'hq.sinajs.cn'].includes(url.hostname))
@@ -87,6 +89,11 @@ class ReplayControls {
             : quote(symbol, this.prices[symbol] ?? '101', this.times[symbol] ?? '20261106100000'),
         )
         .join('\n');
+    if (url.hostname === 'web.ifzq.gtimg.cn') {
+      // Tencent minutes are the per-component backup for THS; unavailable unless a test sets them.
+      const symbol = url.searchParams.get('code') ?? '';
+      return this.tencentMinutes[symbol] ?? new UpstreamError('timeout', 'tencent minute off');
+    }
     if (url.hostname === 'd.10jqka.com.cn') {
       if (this.thsFault) return new UpstreamError('timeout', 'THS unavailable');
       const [, kind, symbol] = /\/v6\/(realhead|time)\/([^/]+)\//.exec(url.pathname) ?? [];
@@ -930,4 +937,229 @@ describe('calculated estimate review r5 boundaries over HTTP', () => {
       expect(((await recovered.json()) as IntradayEstimate).status).toBe('estimated');
     });
   });
+});
+
+describe('intraday per-component fallback from THS to Tencent minutes over HTTP', () => {
+  let db: TestSchema, calendar: TradingCalendar, control: ReplayControls;
+  /** Per host+symbol key: the moment that response returns. */
+  let returns: Record<string, string>;
+  beforeEach(async () => {
+    db = await createTestSchema();
+    await importHolidays(db.pool, cn2026.year, cn2026.holidays);
+    calendar = await loadTradingCalendar(db.pool);
+    control = new ReplayControls();
+    control.report = report();
+    control.series.hs_600519 = '0930,101,0,0,0;1000,101,0,0,0';
+    control.series.sz_300308 = '0930,101,0,0,0;1000,101,0,0,0';
+    returns = {};
+  });
+  afterEach(async () => dropTestSchema(db));
+  function app() {
+    return createApp({
+      db: createHealthProbe(db.pool),
+      upstream: {
+        async fetchText(request) {
+          const url = new URL(request.url);
+          const key = Object.keys(returns).find((k) => request.url.includes(k));
+          if (key) {
+            await immediate();
+            control.now = returns[key]!;
+          }
+          const result = control.replay(url);
+          if (result instanceof UpstreamError) throw result;
+          return result;
+        },
+      },
+      clock: { now: () => new Date(control.now) },
+      tradingCalendar: calendar,
+    });
+  }
+  /** Tencent minute response in the recorded shape (rows plus the attached snapshot). */
+  function minutes(symbol: string, rows: string[], options: { date?: string; pre?: string } = {}) {
+    const qt = Array.from({ length: 31 }, () => '');
+    qt[3] = rows.at(-1)?.split(' ')[1] ?? '';
+    qt[4] = options.pre ?? '100';
+    return JSON.stringify({
+      code: 0,
+      msg: '',
+      data: {
+        [symbol]: {
+          data: { data: rows, date: options.date ?? '20261106' },
+          qt: { [symbol]: qt },
+        },
+      },
+    });
+  }
+  const TENCENT_600519 = ['0930 102.00 1 1', '1000 102.00 2 2'];
+  async function history(target = app(), code = '000001') {
+    const response = await target.request(`/v1/funds/${code}/estimates/intraday`);
+    return { status: response.status, body: (await response.json()) as IntradayEstimate };
+  }
+  function thsBreak(
+    symbol: string,
+    how: 'yesterday' | 'drift' | 'timeout' | 'http502' | 'previous-close' | 'protocol',
+  ) {
+    const replay = control.replay;
+    control.replay = (url) => {
+      if (url.hostname !== 'd.10jqka.com.cn' || !url.pathname.includes(`/${symbol}/`))
+        return replay(url);
+      if (how === 'timeout') return new UpstreamError('timeout', 'recorded TLS timeout');
+      if (how === 'http502') return new UpstreamError('http_status', 'HTTP 502', 502);
+      if (how === 'protocol') return 'broken JSONP';
+      const result = replay(url);
+      if (typeof result !== 'string') return result;
+      if (how === 'yesterday' && url.pathname.includes('/time/'))
+        return result.replace('"20261106"', '"20261105"');
+      // Snapshot about 1% away from the series' last minute.
+      if (how === 'drift' && url.pathname.includes('/realhead/'))
+        return result.replace('"10":"101"', '"10":"102.05"');
+      if (how === 'previous-close' && url.pathname.includes('/realhead/'))
+        return result.replace('"6":"100"', '"6":"99"');
+      return result;
+    };
+  }
+
+  it.each(['yesterday', 'drift', 'timeout', 'http502', 'previous-close', 'protocol'] as const)(
+    'serves a component from Tencent when THS is %s and keeps the others on THS',
+    async (how) => {
+      thsBreak('hs_600519', how);
+      control.tencentMinutes.sh600519 = minutes('sh600519', TENCENT_600519);
+      control.prices.sh600519 = '102';
+      const { status, body } = await history();
+      expect(status).toBe(200);
+      expect(body).toMatchObject({
+        status: 'estimated',
+        calculation: { quoteSource: 'mixed' },
+        coverage: { returnedPoints: 2, omittedPoints: 0 },
+      });
+      // 600519 +2% × 20% + 300308 +1% × 10% = +0.5%.
+      expect(body.points).toEqual([
+        { time: '2026-11-06T01:30:00.000Z', changePercent: 0.5, value: '1.0050' },
+        { time: '2026-11-06T02:00:00.000Z', changePercent: 0.5, value: '1.0050' },
+      ]);
+    },
+  );
+
+  it('uses Tencent for every component when THS fails for all of them', async () => {
+    control.thsFault = true;
+    control.tencentMinutes.sh600519 = minutes('sh600519', TENCENT_600519);
+    control.tencentMinutes.sz300308 = minutes('sz300308', ['0930 101.00 1 1', '1000 101.00 2 2']);
+    control.prices.sh600519 = '102';
+    const { body } = await history();
+    expect(body).toMatchObject({ status: 'estimated', calculation: { quoteSource: 'tencent' } });
+    expect(body.points).toHaveLength(2);
+  });
+
+  it('keeps THS as the primary source when both sources are healthy', async () => {
+    control.tencentMinutes.sh600519 = minutes('sh600519', TENCENT_600519);
+    const { body } = await history();
+    expect(body).toMatchObject({ status: 'estimated', calculation: { quoteSource: 'ths' } });
+  });
+
+  it.each([
+    ['its last minute disagrees with the quote', { rows: TENCENT_600519, price: '103.20' }],
+    ['its attached previous close disagrees', { rows: TENCENT_600519, pre: '99' }],
+    ['it is a previous day', { rows: TENCENT_600519, date: '20261105' }],
+    ['its quote is stale', { rows: TENCENT_600519, quoteTime: '20261106095400' }],
+    ['its quote is in the future', { rows: TENCENT_600519, quoteTime: '20261106100100' }],
+    ['its date is impossible', { rows: TENCENT_600519, date: '20260230' }],
+    ['its price is invalid', { rows: ['0930 NaN 1 1'] }],
+    ['its labels conflict', { rows: [...TENCENT_600519, '1000 102.01 3 3'] }],
+  ])(
+    'keeps the THS failure (502) when Tencent is also untrusted because %s',
+    async (
+      _name,
+      options: { rows: string[]; price?: string; pre?: string; date?: string; quoteTime?: string },
+    ) => {
+      thsBreak('hs_600519', 'timeout');
+      control.tencentMinutes.sh600519 = minutes('sh600519', options.rows, options);
+      control.prices.sh600519 = options.price ?? '102';
+      if (options.quoteTime) control.times.sh600519 = options.quoteTime;
+      expect((await history()).status).toBe(502);
+    },
+  );
+
+  it('keeps a previous-day THS series unavailable when Tencent also fails', async () => {
+    thsBreak('hs_600519', 'yesterday');
+    const { status, body } = await history();
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ status: 'unavailable', points: [] });
+  });
+
+  it('drops Tencent minutes later than the moment they were returned', async () => {
+    thsBreak('hs_600519', 'timeout');
+    control.tencentMinutes.sh600519 = minutes('sh600519', [...TENCENT_600519, '1001 102.00 3 3']);
+    control.prices.sh600519 = '102';
+    const { body } = await history();
+    expect(body.points.map((point) => point.time)).toEqual([
+      '2026-11-06T01:30:00.000Z',
+      '2026-11-06T02:00:00.000Z',
+    ]);
+  });
+
+  it('returns no previous-day series when the Tencent backup returns after midnight', async () => {
+    control.now = '2026-11-06T15:59:59.000Z'; // Friday 23:59:59
+    control.series.hs_600519 = '1500,101,0,0,0';
+    control.series.sz_300308 = '1500,101,0,0,0';
+    thsBreak('hs_600519', 'timeout');
+    control.tencentMinutes.sh600519 = minutes('sh600519', ['1500 102.00 1 1']);
+    control.prices.sh600519 = '102';
+    control.times.sh600519 = '20261106150000';
+    returns['web.ifzq.gtimg.cn'] = '2026-11-06T16:00:01.000Z'; // Saturday 00:00:01
+    const { status, body } = await history();
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ status: 'unavailable', points: [] });
+  });
+
+  it('records Tencent in /v1/health only when its minutes are adopted', async () => {
+    // Holding quotes also record Tencent at 10:00:00; the minutes return at 10:00:20.
+    async function tencentSuccess(adopt: boolean) {
+      control.now = `${day}T02:00:00.000Z`;
+      const target = app();
+      thsBreak('hs_600519', 'timeout');
+      control.tencentMinutes.sh600519 = minutes('sh600519', TENCENT_600519, {
+        pre: adopt ? '100' : '99',
+      });
+      control.prices.sh600519 = '102';
+      returns = { 'web.ifzq.gtimg.cn': `${day}T02:00:20.000Z` };
+      expect((await history(target)).status).toBe(adopt ? 200 : 502);
+      const health = (await (await target.request('/v1/health')).json()) as {
+        upstreams: Record<string, { lastSuccessAt: string | null }>;
+      };
+      return health.upstreams.tencent?.lastSuccessAt;
+    }
+    expect(await tencentSuccess(true)).toBe('2026-11-06T02:00:20.000Z');
+    expect(await tencentSuccess(false)).not.toBe('2026-11-06T02:00:20.000Z');
+  });
+
+  it.each(['000001', '161725'] as const)(
+    'replays the complete real intraday capture for %s through HTTP',
+    async (code) => {
+      const capture = intraday20261202[code];
+      // No upstream prices, disclosures, NAVs or protocol fields are rewritten.
+      control.now = capture.end;
+      control.replay = (url) => {
+        const response = capture.responses.find((entry) => entry.url === url.href);
+        if (!response) throw new Error(`unrecorded intraday request ${url.href}`);
+        return response.body;
+      };
+      const { status, body } = await history(app(), code);
+      expect(status).toBe(200);
+      expect(body).toMatchObject({
+        tradeDate: '2026-12-02',
+        status: 'estimated',
+        calculation: { quoteSource: 'mixed', reportDate: '2026-09-30' },
+        coverage: {
+          returnedPoints: code === '000001' ? 23 : 12,
+          omittedPoints: code === '000001' ? 1 : 12,
+        },
+      });
+      // These values were returned by the recorded live HTTP request.
+      expect(body.points.at(-1)).toEqual(
+        code === '000001'
+          ? { time: '2026-12-02T01:52:00.000Z', changePercent: 0.822631, value: '1.0546' }
+          : { time: '2026-12-02T01:41:00.000Z', changePercent: -0.181685, value: '0.5752' },
+      );
+    },
+  );
 });
