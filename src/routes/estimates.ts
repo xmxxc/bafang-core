@@ -16,7 +16,7 @@ const CalculationSchema = z
     quoteSource: z.enum(['tencent', 'ths', 'mixed']).optional(),
   })
   .describe(
-    '参考模型：重仓股报告期与披露占净值比例，或已核实母ETF。未披露资产贡献按0建模，不代表真实收益为0；估值时间为最早参与报价，quoteTimeEnd为最晚参与报价。',
+    '参考模型：重仓股报告期与披露占净值比例，或已核实母ETF。未披露资产贡献按0建模，不代表真实收益为0；估值时间为最早参与报价，quoteTimeEnd为最晚参与报价；quoteSource为参与报价或分时的来源，两源并用时为mixed。',
   );
 
 const EstimateSchema = z
@@ -78,7 +78,7 @@ export const estimateIntradayRoute = createRoute({
   tags: ['market'],
   summary: '当日估值分时',
   description:
-    '仅返回同日真实交易时段点推算的参考估值；正常盘后附带标签被过滤，每条成分序列只保留不晚于其自身取回时刻的标签，取回时已跨上海日期则不可用；重仓股名单来自新浪回退（仅A股子集）时不可用。盘前、休市、跨日或没有共同成分点时为空，不插值补零；上游损坏日期、价格、昨收冲突或非空坏协议返回502。',
+    '仅返回同日真实交易时段点推算的参考估值；正常盘后附带标签被过滤，每条成分序列只保留不晚于其自身取回时刻的标签，取回时已跨上海日期则不可用；重仓股名单来自新浪回退（仅A股子集）时不可用。盘前、休市、跨日或没有共同成分点时为空，不插值补零；上游损坏日期、价格、昨收冲突或非空坏协议返回502。每只成分股以同花顺分时为主，同花顺失败、与快照不一致或不是当日时改用腾讯分时（同样校验当日、取回时刻、昨收与实时报价一致），calculation.quoteSource 标明 ths / tencent / mixed；两源都不可信时保持上述结果。',
   request: { params: z.object({ code: FundCodeSchema }) },
   responses: {
     200: {
