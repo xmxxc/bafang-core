@@ -1,3 +1,6 @@
+import { and, asc, eq } from 'drizzle-orm';
+import { users, watchlistItems } from './db/schema';
+import { watchlistListRoute, watchlistPutRoute, watchlistDeleteRoute } from './routes/watchlist';
 import {
   createQrLoginService,
   QR_BROWSER_COOKIE,
@@ -454,6 +457,58 @@ export function createApp(deps: AppDeps = {}): App {
       ),
       200,
     );
+  });
+
+  app.use('/v1/watchlist/*', async (c, next) => {
+    if (!requireLogin) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    return requireLogin(c, next);
+  });
+  app.openapi(watchlistListRoute, async (c) => {
+    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    const items = await resolved.database
+      .select({ code: watchlistItems.fundCode })
+      .from(watchlistItems)
+      .where(eq(watchlistItems.userId, getAuth(c).userId))
+      .orderBy(asc(watchlistItems.createdAt), asc(watchlistItems.fundCode));
+    return c.json({ items }, 200);
+  });
+  app.openapi(watchlistPutRoute, async (c) => {
+    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    const userId = getAuth(c).userId;
+    await resolved.database.transaction(async (tx) => {
+      const [user] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for('share');
+      if (!user) throw new AuthError('unauthorized', '需要有效会话', 401);
+      await tx
+        .insert(watchlistItems)
+        .values({ userId, fundCode: c.req.valid('param').code })
+        .onConflictDoNothing();
+    });
+    return c.body(null, 204);
+  });
+  app.openapi(watchlistDeleteRoute, async (c) => {
+    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    const userId = getAuth(c).userId;
+    await resolved.database.transaction(async (tx) => {
+      const [user] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for('share');
+      if (!user) throw new AuthError('unauthorized', '需要有效会话', 401);
+      await tx
+        .delete(watchlistItems)
+        .where(
+          and(
+            eq(watchlistItems.userId, userId),
+            eq(watchlistItems.fundCode, c.req.valid('param').code),
+          ),
+        );
+    });
+    return c.body(null, 204);
   });
 
   app.use('/v1/channels/*', async (c, next) => {
