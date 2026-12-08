@@ -113,13 +113,6 @@
       "when": 1794285821037,
       "tag": "0015_watchlist",
       "breakpoints": true
-    },
-    {
-      "idx": 16,
-      "version": "7",
-      "when": 1794285821038,
-      "tag": "0016_watchlist_groups",
-      "breakpoints": true
     }
   ]
 }

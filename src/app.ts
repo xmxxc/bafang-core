@@ -1,14 +1,6 @@
 import { and, asc, eq } from 'drizzle-orm';
-import { users, watchlistItems, watchlistGroups } from './db/schema';
-import {
-  watchlistListRoute,
-  watchlistPutRoute,
-  watchlistDeleteRoute,
-  watchlistGroupsListRoute,
-  watchlistGroupsCreateRoute,
-  watchlistGroupsPutRoute,
-  watchlistGroupsDeleteRoute,
-} from './routes/watchlist';
+import { users, watchlistItems } from './db/schema';
+import { watchlistListRoute, watchlistPutRoute, watchlistDeleteRoute } from './routes/watchlist';
 import {
   createQrLoginService,
   QR_BROWSER_COOKIE,
@@ -479,85 +471,6 @@ export function createApp(deps: AppDeps = {}): App {
       .where(eq(watchlistItems.userId, getAuth(c).userId))
       .orderBy(asc(watchlistItems.createdAt), asc(watchlistItems.fundCode));
     return c.json({ items }, 200);
-  });
-  app.openapi(watchlistGroupsListRoute, async (c) => {
-    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const items = await resolved.database
-      .select({ id: watchlistGroups.id, name: watchlistGroups.name, codes: watchlistGroups.codes })
-      .from(watchlistGroups)
-      .where(eq(watchlistGroups.userId, getAuth(c).userId))
-      .orderBy(asc(watchlistGroups.createdAt), asc(watchlistGroups.id));
-    return c.json({ items }, 200);
-  });
-  app.openapi(watchlistGroupsCreateRoute, async (c) => {
-    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const userId = getAuth(c).userId;
-    const input = c.req.valid('json');
-    const group = await resolved.database.transaction(async (tx) => {
-      const [user] = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.id, userId))
-        .for('share');
-      if (!user) throw new AuthError('unauthorized', '需要有效会话', 401);
-      const [row] = await tx
-        .insert(watchlistGroups)
-        .values({ userId, name: input.name, codes: [...new Set(input.codes ?? [])] })
-        .returning({
-          id: watchlistGroups.id,
-          name: watchlistGroups.name,
-          codes: watchlistGroups.codes,
-        });
-      return row!;
-    });
-    return c.json(group, 201);
-  });
-  app.openapi(watchlistGroupsPutRoute, async (c) => {
-    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const userId = getAuth(c).userId;
-    const input = c.req.valid('json');
-    const group = await resolved.database.transaction(async (tx) => {
-      const [user] = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.id, userId))
-        .for('share');
-      if (!user) throw new AuthError('unauthorized', '需要有效会话', 401);
-      const [row] = await tx
-        .update(watchlistGroups)
-        .set({ name: input.name, codes: [...new Set(input.codes)] })
-        .where(
-          and(eq(watchlistGroups.id, c.req.valid('param').id), eq(watchlistGroups.userId, userId)),
-        )
-        .returning({
-          id: watchlistGroups.id,
-          name: watchlistGroups.name,
-          codes: watchlistGroups.codes,
-        });
-      return row;
-    });
-    if (!group) return c.json(errorBody('not_found', '分组不存在'), 404);
-    return c.json(group, 200);
-  });
-  app.openapi(watchlistGroupsDeleteRoute, async (c) => {
-    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const userId = getAuth(c).userId;
-    const deleted = await resolved.database.transaction(async (tx) => {
-      const [user] = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.id, userId))
-        .for('share');
-      if (!user) throw new AuthError('unauthorized', '需要有效会话', 401);
-      return tx
-        .delete(watchlistGroups)
-        .where(
-          and(eq(watchlistGroups.id, c.req.valid('param').id), eq(watchlistGroups.userId, userId)),
-        )
-        .returning({ id: watchlistGroups.id });
-    });
-    if (!deleted.length) return c.json(errorBody('not_found', '分组不存在'), 404);
-    return c.body(null, 204);
   });
   app.openapi(watchlistPutRoute, async (c) => {
     if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);

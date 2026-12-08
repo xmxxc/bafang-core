@@ -125,8 +125,6 @@ docker compose up -d
 
 已登录用户可用 `GET /v1/watchlist` 读取自己的自选基金，列表按加入时间及基金代码排序。`PUT /v1/watchlist/{code}` 加入，`DELETE /v1/watchlist/{code}` 移除，均返回 204，重复请求保持相同结果。代码使用六位数字，加入时无需先建持仓。估值与净值仍由行情接口提供。登录方式归并时，在同一事务中合并两边的自选基金并去重。
 
-自选分组与渠道、自选列表及持仓相互独立，使用同样的 Cookie 或 Bearer 会话隔离账户。`GET /v1/watchlist/groups` 返回 `{items:[{id,name,codes}]}`；`POST /v1/watchlist/groups` 接收 `{name,codes?}` 并返回 201；`PUT /v1/watchlist/groups/{id}` 接收完整的 `{name,codes}` 并返回更新后的分组；`DELETE /v1/watchlist/groups/{id}` 返回 204。分组 ID 为 UUID，不存在或属于其他用户的分组返回 404。名称去除首尾空白后限 1–100 字符，成员最多 500 个六位数字代码，重复代码保留首次出现的顺序；分组按创建时间和 ID 排序。登录身份归并时保留双方分组。
-
 ### 渠道接口
 
 均要求已登录的网页 Cookie 或小程序 `Authorization: Bearer <会话令牌>`，只能操作自己的渠道；访问别人的渠道与不存在的渠道一样返回 404 `not_found`。
