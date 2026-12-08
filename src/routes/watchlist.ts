@@ -51,3 +51,65 @@ export const watchlistDeleteRoute = createRoute({
   request: { params },
   responses: { 204: { description: '已移除' }, ...errors },
 });
+
+const groupSchema = z
+  .object({ id: z.uuid(), name: z.string(), codes: z.array(FundCodeSchema) })
+  .openapi('WatchlistGroup');
+const groupName = z.string().trim().min(1).max(100);
+const groupCodes = z.array(FundCodeSchema).max(500);
+const groupParams = z.object({ id: z.uuid().toLowerCase() });
+const groupBody = z.object({ name: groupName, codes: groupCodes });
+const groupContent = { 'application/json': { schema: groupSchema } };
+const groupErrors = { ...errors, 404: { description: '分组不存在', content: errorContent } };
+export const watchlistGroupsListRoute = createRoute({
+  method: 'get',
+  path: '/v1/watchlist/groups',
+  tags: ['watchlist'],
+  security,
+  summary: '查看自选分组',
+  description: '按创建时间及 id 排序；成员按首次出现的顺序排列。',
+  responses: {
+    200: {
+      description: '分组列表',
+      content: { 'application/json': { schema: z.object({ items: z.array(groupSchema) }) } },
+    },
+    ...errors,
+  },
+});
+export const watchlistGroupsCreateRoute = createRoute({
+  method: 'post',
+  path: '/v1/watchlist/groups',
+  tags: ['watchlist'],
+  security,
+  summary: '创建自选分组',
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': { schema: z.object({ name: groupName, codes: groupCodes.optional() }) },
+      },
+    },
+  },
+  responses: { 201: { description: '已创建', content: groupContent }, ...errors },
+});
+export const watchlistGroupsPutRoute = createRoute({
+  method: 'put',
+  path: '/v1/watchlist/groups/{id}',
+  tags: ['watchlist'],
+  security,
+  summary: '完整替换自选分组',
+  request: {
+    params: groupParams,
+    body: { required: true, content: { 'application/json': { schema: groupBody } } },
+  },
+  responses: { 200: { description: '已替换', content: groupContent }, ...groupErrors },
+});
+export const watchlistGroupsDeleteRoute = createRoute({
+  method: 'delete',
+  path: '/v1/watchlist/groups/{id}',
+  tags: ['watchlist'],
+  security,
+  summary: '删除自选分组',
+  request: { params: groupParams },
+  responses: { 204: { description: '已删除' }, ...groupErrors },
+});

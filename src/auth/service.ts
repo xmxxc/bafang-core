@@ -12,6 +12,7 @@ import {
   sessions,
   users,
   watchlistItems,
+  watchlistGroups,
 } from '../db/schema';
 import { userHasPositions as queryUserHasPositions } from '../positions/service';
 import type { ErrorCode } from '../errors';
@@ -249,6 +250,10 @@ export function createAuthService(deps: {
       WHERE user_id = ${target.userId}
       ON CONFLICT (user_id, fund_code) DO NOTHING
     `);
+    await tx
+      .update(watchlistGroups)
+      .set({ userId: currentUserId })
+      .where(eq(watchlistGroups.userId, target.userId));
     await tx
       .update(loginMethods)
       .set({ userId: currentUserId })

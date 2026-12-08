@@ -66,6 +66,17 @@ export const watchlistItems = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.fundCode] })],
 );
 
+/** 自选分组独立于自选和持仓；成员按客户端给出的顺序保存。 */
+export const watchlistGroups = pgTable('watchlist_groups', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  codes: text('codes').array().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 /**
  * 用户证明自己身份的一种途径（微信、邮箱、GitHub）。类型与外部标识的组合全局唯一，
  * 每个用户每种类型最多一个。
