@@ -9,6 +9,7 @@ import { accessTokens } from '../../src/platform/token-schema';
 import type { SwitchView } from '../../src/positions/trades';
 import type { EmailLoginResponse } from '../../src/routes/auth';
 import { ChineseTradingCalendar } from '../../src/trading-calendar';
+import { testAccessTokenEncryptionKey } from '../support/access-tokens';
 import { eastmoneySamples, RecordedUpstream, sample } from '../support/recorded-upstream';
 import { migrationFolderThrough } from '../support/migrations';
 import { createTestSchema, dropTestSchema, type TestSchema } from '../support/test-db';
@@ -35,6 +36,7 @@ describe('交易来源', () => {
     database = createDb(schema.pool);
     now = new Date('2026-11-06T06:59:59Z');
     app = createApp({
+      accessTokenEncryptionKey: testAccessTokenEncryptionKey,
       database,
       clock,
       tradingCalendar: calendar,

@@ -245,7 +245,7 @@ export function createAccountLifecycle(db: Db, clock: Clock) {
           .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
         await tx
           .update(accessTokens)
-          .set({ revokedAt: now })
+          .set({ revokedAt: now, encryptedToken: null })
           .where(and(eq(accessTokens.userId, userId), isNull(accessTokens.revokedAt)));
         // Outstanding tickets and codes must not turn into new sessions after sign-out.
         await tx.delete(qrLoginTickets).where(eq(qrLoginTickets.userId, userId));

@@ -22,6 +22,7 @@ export const accessTokens = pgTable(
     name: text('name').notNull(),
     scope: accessTokenScope('scope').notNull().default('read'),
     tokenHash: text('token_hash').notNull().unique(),
+    encryptedToken: text('encrypted_token'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
