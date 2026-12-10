@@ -60,12 +60,13 @@ export function createChannelService(db: Db) {
   }
 
   return {
-    async list(userId: string) {
-      return db
+    async list(userId: string, page?: { limit: number; offset: number }) {
+      const query = db
         .select({ id: channels.id, name: channels.name })
         .from(channels)
         .where(eq(channels.userId, userId))
         .orderBy(channels.sortOrder, channels.createdAt, channels.id);
+      return page ? query.limit(page.limit).offset(page.offset) : query;
     },
     async create(userId: string, name: string) {
       return mutate(userId, async (tx) => {

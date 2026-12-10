@@ -76,8 +76,15 @@ export interface PositionValuation {
 
 export type PositionView = PositionValuation & PositionGains;
 
+type PositionPage = { limit: number; offset?: number; requireComplete?: boolean };
+
 export interface PositionService {
-  list(userId: string, channelId?: string, includeCleared?: boolean): Promise<PositionView[]>;
+  list(
+    userId: string,
+    channelId?: string,
+    includeCleared?: boolean,
+    page?: PositionPage,
+  ): Promise<PositionView[]>;
   listWithQuotes(
     userId: string,
     channelId?: string,
@@ -109,19 +116,17 @@ export async function channelHasPositions(
   const [row] = await tx
     .select({ id: positions.id })
     .from(positions)
-    .where(
-      and(
-        eq(positions.userId, userId),
-        eq(positions.channelId, channelId),
-        or(
-          gt(positions.shares, '0'),
-          sql`exists (select 1 from ${trades} where ${trades.positionId} = ${positions.id} and ${trades.status} = 'pending')`,
-          sql`exists (select 1 from ${switches} join ${trades} on ${trades.switchId} = ${switches.id} where ${switches.sourcePositionId} = ${positions.id} and ${trades.status} = 'pending')`,
-        ),
-      ),
-    )
+    .where(and(eq(positions.userId, userId), eq(positions.channelId, channelId), activePosition()))
     .limit(1);
   return Boolean(row);
+}
+
+function activePosition() {
+  return or(
+    gt(positions.shares, '0'),
+    sql`exists (select 1 from ${trades} where ${trades.positionId} = ${positions.id} and ${trades.status} = 'pending')`,
+    sql`exists (select 1 from ${switches} join ${trades} on ${trades.switchId} = ${switches.id} where ${switches.sourcePositionId} = ${positions.id} and ${trades.status} = 'pending')`,
+  );
 }
 
 function invalid(message: string): never {
@@ -219,7 +224,7 @@ function isUniqueViolation(error: unknown, constraint: string): boolean {
 }
 
 export function createPositionService(deps: {
-  db: Db;
+  db: Db | Transaction;
   funds: FundService;
   nav: NavService;
   clock: Clock;
@@ -317,6 +322,7 @@ export function createPositionService(deps: {
     channelId?: string,
     includeCleared = false,
     asOf?: Date,
+    page?: PositionPage,
   ): Promise<QuotedPosition[]> {
     if (channelId) {
       // 与渠道接口一致：不存在或别人的渠道都返回 404，而不是空列表。
@@ -327,23 +333,31 @@ export function createPositionService(deps: {
         .limit(1);
       if (!channel) throw new PositionError('not_found', '渠道不存在', 404);
     }
-    const rows = await deps.db
+    const query = deps.db
       .select()
       .from(positions)
       .where(
-        channelId
-          ? and(eq(positions.userId, userId), eq(positions.channelId, channelId))
-          : eq(positions.userId, userId),
+        and(
+          eq(positions.userId, userId),
+          channelId ? eq(positions.channelId, channelId) : undefined,
+          page && !includeCleared ? activePosition() : undefined,
+        ),
       )
       .orderBy(positions.createdAt, positions.id);
+    const rows = await (page ? query.limit(page.limit).offset(page.offset ?? 0) : query);
+    if (page?.requireComplete && rows.length === page.limit) {
+      invalid('汇总超过持仓数量上限，请按渠道查询');
+    }
     const items = await views(rows, asOf);
     return includeCleared ? items : items.filter((item) => !item.isCleared);
   }
 
   return {
     listWithQuotes,
-    async list(userId, channelId, includeCleared = false) {
-      return (await listWithQuotes(userId, channelId, includeCleared)).map(withoutQuote);
+    async list(userId, channelId, includeCleared = false, page) {
+      return (await listWithQuotes(userId, channelId, includeCleared, undefined, page)).map(
+        withoutQuote,
+      );
     },
 
     async get(userId, id) {

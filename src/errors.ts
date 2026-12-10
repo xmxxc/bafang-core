@@ -9,6 +9,7 @@ export const ErrorCodeSchema = z.enum([
   'upstream_unavailable',
   'rate_limited',
   'unauthorized',
+  'account_deletion_pending',
   'wechat_not_configured',
   'wechat_code_invalid',
   'wechat_unavailable',

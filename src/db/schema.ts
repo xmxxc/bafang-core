@@ -48,14 +48,23 @@ export const calendarCoverage = pgTable(
 );
 
 /** 使用八方来财的一个人；持仓、自选和设置都归属于用户。 */
-export const users = pgTable('users', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  nickname: text('nickname'),
-  promptedAt: timestamp('prompted_at', { withTimezone: true }),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    nickname: text('nickname'),
+    promptedAt: timestamp('prompted_at', { withTimezone: true }),
+    deleteAfter: timestamp('delete_after', { withTimezone: true }),
+  },
+  (t) => [
+    index('users_delete_after_idx')
+      .on(t.deleteAfter, t.id)
+      .where(sql`${t.deleteAfter} IS NOT NULL`),
+  ],
+);
 
-/** 用户的自选基金，与持仓独立。 */
+/** 用户的自选基金和指数，与持仓独立。指数代码带市场后缀，与六位基金代码不冲突。 */
 export const watchlistItems = pgTable(
   'watchlist_items',
   {
@@ -63,6 +72,12 @@ export const watchlistItems = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     fundCode: text('fund_code').notNull(),
+    kind: text('asset_kind', { enum: ['fund', 'index'] })
+      .notNull()
+      .default('fund'),
+    anchorPrice: numeric('anchor_price', { precision: 24, scale: 4 }),
+    // 净值来源只提供日期，指数来源提供行情时刻；保留来源给出的精度。
+    anchorAt: text('anchor_at'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.fundCode] })],
@@ -246,8 +261,13 @@ export const trades = pgTable(
     confirmedNav: numeric('confirmed_nav', { precision: 24, scale: 4 }),
     confirmedShares: numeric('confirmed_shares', { precision: 24, scale: 4 }),
     switchId: uuid('switch_id').references(() => switches.id, { onDelete: 'cascade' }),
-    // 不限长度，后续可保存访问令牌名。
+    // 原有 API 字符串；结构化来源单独保留写入时的快照。
     source: text('source').notNull(),
+    sourceKind: text('source_kind', { enum: ['legacy', 'web', 'miniprogram', 'recurring', 'mcp'] })
+      .notNull()
+      .default('legacy'),
+    sourceId: uuid('source_id'),
+    sourceName: text('source_name'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -285,3 +305,8 @@ export const qrLoginTickets = pgTable(
   },
   (t) => [index('qr_login_tickets_expires_idx').on(t.expiresAt)],
 );
+
+export { accessTokens, accessTokenAudits, accessTokenScope } from '../platform/token-schema';
+export { recurringPlans, recurringPlanRuns } from '../platform/plan-schema';
+export { importBatches, importRecords } from '../platform/import-schema';
+export { mcpWriteRequests } from '../mcp/schema';

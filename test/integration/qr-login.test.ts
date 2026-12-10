@@ -64,6 +64,81 @@ describe('QR sign-in over HTTP', () => {
     });
   }
 
+  const manualRequest = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{"mode":"manual"}',
+  };
+
+  it('delivers a manual QR login to the requesting browser without the official QR adapter', async () => {
+    const app = target({ wechatQr: undefined });
+    const created = await app.request(root, manualRequest);
+    expect(created.status).toBe(201);
+    const { ticketId, expiresAt, image } = (await created.json()) as {
+      ticketId: string;
+      expiresAt: string;
+      image: { contentType: string; base64: string };
+    };
+    expect(ticketId).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(expiresAt).toBe('2026-11-06T02:05:00.000Z');
+    expect(image.contentType).toBe('image/png');
+    expect(Buffer.from(image.base64, 'base64').subarray(0, 8).toString('hex')).toBe(
+      '89504e470d0a1a0a',
+    );
+
+    const browser = created.headers.getSetCookie()[0]!.split(';')[0]!;
+    const poll = () => app.request(`${root}/${ticketId}`, { headers: { Cookie: browser } });
+    const glance = await mini(app);
+    expect((await confirm(app, ticketId)).status).toBe(401);
+    const pending = await poll();
+    expect(await pending.json()).toEqual({ status: 'pending' });
+    expect(pending.headers.get('set-cookie')).toBeNull();
+
+    expect((await confirm(app, ticketId, glance.token)).status).toBe(200);
+    expect((await app.request(`${root}/${ticketId}`)).status).toBe(403);
+    const delivered = await poll();
+    expect(await delivered.json()).toMatchObject({
+      status: 'confirmed',
+      user: glance.user,
+      session: { device: 'web' },
+      token: null,
+    });
+    const web = delivered.headers.getSetCookie()[0]!.split(';')[0]!;
+    const account = await app.request('/v1/me', { headers: { Cookie: web } });
+    expect(await account.json()).toMatchObject({ user: glance.user });
+    expect(await (await poll()).json()).toEqual({ status: 'consumed' });
+    expect((await confirm(app, ticketId, glance.token)).status).toBe(409);
+  });
+
+  it('leaves an unconfirmed manual ticket pending until expiry and preserves official failures', async () => {
+    const app = target({
+      wechatQr: {
+        async generate() {
+          throw new Error('official QR unavailable');
+        },
+      },
+    });
+    const official = await app.request(root, { method: 'POST' });
+    expect(official.status).toBe(502);
+    expect(await official.json()).toMatchObject({ error: { code: 'wechat_unavailable' } });
+    expect(official.headers.get('set-cookie')).toBeNull();
+
+    const created = await app.request(root, manualRequest);
+    expect(created.status).toBe(201);
+    const { ticketId } = (await created.json()) as { ticketId: string };
+    const browser = created.headers.getSetCookie()[0]!.split(';')[0]!;
+    const glance = await mini(app);
+    const malformed = await confirm(app, `bafang:login:v1:${ticketId}`, glance.token);
+    expect(malformed.status).toBe(400);
+    offsetMs = 300_000;
+    const expired = await app.request(`${root}/${ticketId}`, { headers: { Cookie: browser } });
+    expect(await expired.json()).toEqual({ status: 'expired' });
+    expect(expired.headers.get('set-cookie')).toBeNull();
+    expect(await (await confirm(app, ticketId, glance.token)).json()).toMatchObject({
+      error: { code: 'qr_ticket_expired' },
+    });
+  });
+
   it('confirms with the miniprogram Bearer session and delivers a web session once', async () => {
     const app = target();
     const request = await start(app);

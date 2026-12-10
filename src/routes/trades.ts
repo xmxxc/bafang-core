@@ -79,7 +79,14 @@ export const TradeSchema = z
       .nullable()
       .openapi({ description: '确认份额，4 位小数；在途为 null' }),
     switchId: z.uuid().nullable().openapi({ description: '调仓关联 id；非调仓为 null' }),
-    source: z.string().openapi({ description: '来源；P1 为 web，后续可保存访问令牌名' }),
+    source: z.string().openapi({ description: '兼容原有客户端的来源字符串' }),
+    provenance: z
+      .object({
+        kind: z.enum(['legacy', 'web', 'miniprogram', 'recurring', 'mcp']),
+        id: z.uuid().nullable().openapi({ description: '定投计划或访问令牌的 id' }),
+        name: z.string().nullable().openapi({ description: '交易提交时保存的来源名称' }),
+      })
+      .openapi('TradeProvenance', { description: '由服务端在创建交易时记录的来源快照' }),
   })
   .openapi('Trade');
 const commonErrors = {

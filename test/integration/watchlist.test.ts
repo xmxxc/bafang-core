@@ -1,19 +1,38 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp, type App } from '../../src/app';
 import { createDb } from '../../src/db';
-import { estimateSamples, RecordedUpstream } from '../support/recorded-upstream';
+import {
+  eastmoneySamples,
+  estimateSamples,
+  quoteSamples,
+  RecordedUpstream,
+  upstreamDown,
+} from '../support/recorded-upstream';
 import { createTestSchema, dropTestSchema, type TestSchema } from '../support/test-db';
 
 describe('watchlist', () => {
   let db: TestSchema;
   let app: App;
   let code = '';
+  let now: Date;
   beforeEach(async () => {
     db = await createTestSchema();
+    now = new Date('2026-11-06T02:00:00Z');
+    const unavailable = upstreamDown();
+    const estimates = estimateSamples({
+      nav: (url) =>
+        ['000002', '000003'].includes(url.searchParams.get('fundCode') ?? '')
+          ? unavailable(url)
+          : eastmoneySamples(url),
+    });
     app = createApp({
       database: createDb(db.pool),
-      upstream: new RecordedUpstream(estimateSamples()),
-      clock: { now: () => new Date('2026-11-06T02:00:00Z') },
+      upstream: new RecordedUpstream((url) =>
+        url.hostname === 'qt.gtimg.cn' || url.hostname === 'd.10jqka.com.cn'
+          ? quoteSamples(url)
+          : estimates(url),
+      ),
+      clock: { now: () => now },
       mailer: {
         async sendVerificationCode(_email, value) {
           code = value;
@@ -87,9 +106,18 @@ describe('watchlist', () => {
     expect(await detail.json()).toEqual(position);
   });
   it('merges watchlists when transferring a login method without positions', async () => {
+    now = new Date('2026-11-06T13:00:00Z');
     const mini = await login('transfer');
     await request('/v1/watchlist/000001', 'PUT', mini);
     await request('/v1/watchlist/000002', 'PUT', mini);
+    const index = await request('/v1/watchlist-items/index/000001.SH', 'PUT', mini);
+    expect(index.status).toBe(200);
+    const originalIndex = await index.json();
+    expect(originalIndex).toMatchObject({ anchorPrice: '3649.18' });
+    const fund = await request('/v1/watchlist-items/fund/110020', 'PUT', mini);
+    expect(fund.status).toBe(200);
+    const originalFund = await fund.json();
+    expect(originalFund).toMatchObject({ anchorPrice: '1.6804' });
     await app.request('/v1/auth/email/request', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -105,6 +133,7 @@ describe('watchlist', () => {
       app.request(`/v1/watchlist/${value}`, { method: 'PUT', headers: { Cookie: cookie } });
     await put('000002');
     await put('000003');
+    await put('110020');
     const generated = await app.request('/v1/auth/bind-code', {
       method: 'POST',
       headers: { Cookie: cookie },
@@ -118,7 +147,12 @@ describe('watchlist', () => {
     expect(bound.status).toBe(200);
     const list = await app.request('/v1/watchlist', { headers: { Cookie: cookie } });
     const items = ((await list.json()) as { items: { code: string }[] }).items;
-    expect(items.map((item) => item.code).sort()).toEqual(['000001', '000002', '000003']);
+    expect(items.map((item) => item.code).sort()).toEqual(['000001', '000002', '000003', '110020']);
+    const rich = await app.request('/v1/watchlist-items', { headers: { Cookie: cookie } });
+    expect(rich.status).toBe(200);
+    expect(await rich.json()).toMatchObject({
+      items: expect.arrayContaining([originalIndex, originalFund]),
+    });
     expect((await request('/v1/watchlist', 'GET', mini)).status).toBe(401);
   });
 });

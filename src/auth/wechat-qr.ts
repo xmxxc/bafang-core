@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import type { Clock } from '../clock';
 import type { Config } from '../config';
 import { createWeChatAccessToken, WeChatAccessToken } from './wechat-access-token';
@@ -5,6 +6,12 @@ import { createWeChatAccessToken, WeChatAccessToken } from './wechat-access-toke
 /** 小程序码生成出口；图片以 base64 返回，测试整体替换该适配器。 */
 export interface WeChatQrCode {
   generate(scene: string): Promise<{ contentType: 'image/png' | 'image/jpeg'; base64: string }>;
+}
+
+export async function generateManualQrCode(ticketId: string) {
+  if (!/^[A-Za-z0-9_-]{32}$/.test(ticketId)) throw new Error('Invalid QR login ticket');
+  const image = await QRCode.toBuffer(`bafang:login:v1:${ticketId}`);
+  return { contentType: 'image/png' as const, base64: image.toString('base64') };
 }
 
 /** 固定 HTTPS 端点、单次 5 秒超时、禁止重定向及自动重试；凭据只留在内存。 */
@@ -35,7 +42,7 @@ export class HttpWeChatQrCode implements WeChatQrCode {
     }
   }
 
-  async generate(scene: string) {
+  async generate(scene: string, envVersion: Config['WECHAT_QR_ENV_VERSION'] = 'release') {
     const token = await this.accessToken.get();
     const url = new URL('https://api.weixin.qq.com/wxa/getwxacodeunlimit');
     url.searchParams.set('access_token', token);
@@ -44,7 +51,7 @@ export class HttpWeChatQrCode implements WeChatQrCode {
       const response = await this.fetcher(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scene }),
+        body: JSON.stringify({ scene, env_version: envVersion }),
         signal: AbortSignal.timeout(5_000),
         redirect: 'error',
       });
@@ -73,8 +80,12 @@ export class HttpWeChatQrCode implements WeChatQrCode {
   }
 }
 
-/** 缺少 AppID/Secret 时禁用扫码登录，服务继续启动。 */
-export function createWeChatQrCode(config: Config): WeChatQrCode | undefined {
-  const accessToken = createWeChatAccessToken(config);
-  return accessToken && new HttpWeChatQrCode(accessToken);
+/** 缺少 AppID/Secret 时不生成官方小程序码。 */
+export function createWeChatQrCode(
+  config: Config,
+  accessToken = createWeChatAccessToken(config),
+): WeChatQrCode | undefined {
+  if (!accessToken) return undefined;
+  const qr = new HttpWeChatQrCode(accessToken);
+  return { generate: (scene) => qr.generate(scene, config.WECHAT_QR_ENV_VERSION) };
 }

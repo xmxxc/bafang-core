@@ -1,6 +1,5 @@
-import { and, asc, eq } from 'drizzle-orm';
-import { users, watchlistItems } from './db/schema';
-import { watchlistListRoute, watchlistPutRoute, watchlistDeleteRoute } from './routes/watchlist';
+import { createWatchlistService, WatchlistError } from './platform/watchlist';
+import { registerWatchlistRoutes } from './routes/watchlist-items';
 import {
   createQrLoginService,
   QR_BROWSER_COOKIE,
@@ -22,6 +21,8 @@ import {
 import { type Db, type HealthProbe } from './db';
 import { errorBody } from './errors';
 import { healthRoute } from './routes/health';
+import { registerImportRoutes } from './routes/imports';
+import { createImportService } from './platform/imports';
 import { fundDetailRoute, fundSearchRoute } from './routes/funds';
 import { fundHoldingsRoute } from './routes/holdings';
 import { estimateBatchRoute, estimateIntradayRoute } from './routes/estimates';
@@ -30,6 +31,7 @@ import { marketStatusRoute } from './routes/market-status';
 import { marketIndicesRoute } from './routes/market-indices';
 import {
   qrStartRoute,
+  QrStartRequestSchema,
   qrPollRoute,
   qrConfirmRoute,
   emailCodeRequestRoute,
@@ -53,6 +55,7 @@ import { createNavService } from './market/nav';
 import { createEstimateService } from './market/estimates';
 import { marketStatus } from './market/status';
 import { createIndexService } from './market/indices';
+import { registerMcp } from './mcp';
 import { HttpUpstreamFetcher, UpstreamError, type UpstreamFetcher } from './market/upstream';
 import { trackUpstreamHealth, UpstreamHealth } from './market/upstream-health';
 import {
@@ -86,6 +89,9 @@ import {
   type UserPositionsChecker,
 } from './auth/service';
 import { extractSessionToken, getAuth, requireAuth, SESSION_COOKIE } from './auth/middleware';
+import { withLedgerActor } from './platform/actor';
+import { ACCESS_TOKENS_PATH, registerAccessTokenRoutes } from './routes/access-tokens';
+import { registerAccountLifecycleRoutes } from './routes/account-lifecycle';
 import { ChannelError, createChannelService } from './channels/service';
 import {
   channelCreateRoute,
@@ -107,6 +113,13 @@ import { PositionError, createPositionService } from './positions/service';
 import { summarizePositions, summarizeByFund } from './positions/summary';
 import { overviewRoute } from './routes/overview';
 import { todayOverview } from './positions/overview';
+import { createPlanService, type PlanService } from './platform/plans';
+import {
+  recurringPlanCreateRoute,
+  recurringPlanDeleteRoute,
+  recurringPlanListRoute,
+  recurringPlanUpdateRoute,
+} from './routes/recurring-plans';
 
 import { createTradeService } from './positions/trades';
 import {
@@ -205,6 +218,7 @@ export function resolveDeps(deps: AppDeps = {}): ResolvedDeps {
 }
 
 export type App = OpenAPIHono & {
+  recurringPlans: PlanService | null;
   /** 进程内手动补跑交易确认；测试和 CLI 复用同一入口。 */
   settlementJob: SettlementJob | null;
   runSettlement(): Promise<SettlementSummary>;
@@ -318,6 +332,16 @@ export function createApp(deps: AppDeps = {}): App {
   const settlementJob = resolved.database
     ? createSettlementJob({ db: resolved.database, nav, clock: resolved.clock })
     : null;
+  const recurringPlans =
+    resolved.database && trades
+      ? createPlanService({
+          db: resolved.database,
+          funds,
+          clock: resolved.clock,
+          calendar: resolved.tradingCalendar,
+          trades,
+        })
+      : null;
   const marketRateLimit = rateLimit(ANONYMOUS_MARKET_RATE_LIMIT, resolved.clock);
   app.use('/v1/funds/*', marketRateLimit);
   app.use('/v1/market/*', marketRateLimit);
@@ -427,6 +451,16 @@ export function createApp(deps: AppDeps = {}): App {
     calendar: resolved.tradingCalendar,
     hkCalendar: resolved.hkTradingCalendar,
   });
+  registerMcp(app, {
+    database: resolved.database,
+    clock: resolved.clock,
+    calendar: resolved.tradingCalendar,
+    funds,
+    nav,
+    estimates,
+    holdings,
+    indices,
+  });
   app.openapi(marketIndicesRoute, async (c) => {
     const items = await indices.list();
     return c.json({ items, time: resolved.clock.now().toISOString() }, 200);
@@ -444,7 +478,46 @@ export function createApp(deps: AppDeps = {}): App {
       })
     : null;
   const requireLogin = auth ? requireAuth(auth) : null;
+  registerImportRoutes(
+    app,
+    auth,
+    resolved.database
+      ? createImportService({
+          db: resolved.database,
+          funds,
+          clock: resolved.clock,
+          calendar: resolved.tradingCalendar,
+        })
+      : null,
+  );
+  registerAccountLifecycleRoutes(app, resolved.database, resolved.clock, requireLogin);
+  registerAccessTokenRoutes(app, resolved.database, resolved.clock, requireLogin);
   const channels = resolved.database ? createChannelService(resolved.database) : null;
+
+  app.use('/v1/recurring-plans/*', async (c, next) => {
+    if (!requireLogin) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    return requireLogin(c, next);
+  });
+  app.openapi(recurringPlanListRoute, async (c) => {
+    if (!recurringPlans) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    return c.json({ items: await recurringPlans.list(getAuth(c).userId) }, 200);
+  });
+  app.openapi(recurringPlanCreateRoute, async (c) => {
+    if (!recurringPlans) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    return c.json(await recurringPlans.create(getAuth(c).userId, c.req.valid('json')), 201);
+  });
+  app.openapi(recurringPlanUpdateRoute, async (c) => {
+    if (!recurringPlans) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    return c.json(
+      await recurringPlans.update(getAuth(c).userId, c.req.valid('param').id, c.req.valid('json')),
+      200,
+    );
+  });
+  app.openapi(recurringPlanDeleteRoute, async (c) => {
+    if (!recurringPlans) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    await recurringPlans.remove(getAuth(c).userId, c.req.valid('param').id);
+    return c.body(null, 204);
+  });
 
   app.use('/v1/overview', async (c, next) => {
     if (!requireLogin) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
@@ -466,57 +539,13 @@ export function createApp(deps: AppDeps = {}): App {
     );
   });
 
-  app.use('/v1/watchlist/*', async (c, next) => {
-    if (!requireLogin) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    return requireLogin(c, next);
-  });
-  app.openapi(watchlistListRoute, async (c) => {
-    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const items = await resolved.database
-      .select({ code: watchlistItems.fundCode })
-      .from(watchlistItems)
-      .where(eq(watchlistItems.userId, getAuth(c).userId))
-      .orderBy(asc(watchlistItems.createdAt), asc(watchlistItems.fundCode));
-    return c.json({ items }, 200);
-  });
-  app.openapi(watchlistPutRoute, async (c) => {
-    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const userId = getAuth(c).userId;
-    await resolved.database.transaction(async (tx) => {
-      const [user] = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.id, userId))
-        .for('share');
-      if (!user) throw new AuthError('unauthorized', '需要有效会话', 401);
-      await tx
-        .insert(watchlistItems)
-        .values({ userId, fundCode: c.req.valid('param').code })
-        .onConflictDoNothing();
-    });
-    return c.body(null, 204);
-  });
-  app.openapi(watchlistDeleteRoute, async (c) => {
-    if (!resolved.database) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const userId = getAuth(c).userId;
-    await resolved.database.transaction(async (tx) => {
-      const [user] = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.id, userId))
-        .for('share');
-      if (!user) throw new AuthError('unauthorized', '需要有效会话', 401);
-      await tx
-        .delete(watchlistItems)
-        .where(
-          and(
-            eq(watchlistItems.userId, userId),
-            eq(watchlistItems.fundCode, c.req.valid('param').code),
-          ),
-        );
-    });
-    return c.body(null, 204);
-  });
+  registerWatchlistRoutes(
+    app,
+    resolved.database
+      ? createWatchlistService({ db: resolved.database, nav, indices, clock: resolved.clock })
+      : null,
+    requireLogin,
+  );
 
   app.use('/v1/channels/*', async (c, next) => {
     if (!requireLogin) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
@@ -600,10 +629,11 @@ export function createApp(deps: AppDeps = {}): App {
   });
   app.openapi(switchCreateRoute, async (c) => {
     if (!trades) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    return c.json(
-      await trades.createSwitch(getAuth(c).userId, c.req.valid('param').id, c.req.valid('json')),
-      201,
+    const { device, userId } = getAuth(c);
+    const result = await withLedgerActor({ kind: device, id: null, name: null }, () =>
+      trades.createSwitch(userId, c.req.valid('param').id, c.req.valid('json')),
     );
+    return c.json(result, 201);
   });
   app.openapi(switchDetailRoute, async (c) => {
     if (!trades) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
@@ -618,10 +648,11 @@ export function createApp(deps: AppDeps = {}): App {
 
   app.openapi(tradeCreateRoute, async (c) => {
     if (!trades) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    return c.json(
-      await trades.create(getAuth(c).userId, c.req.valid('param').id, c.req.valid('json')),
-      201,
+    const { device, userId } = getAuth(c);
+    const result = await withLedgerActor({ kind: device, id: null, name: null }, () =>
+      trades.create(userId, c.req.valid('param').id, c.req.valid('json')),
     );
+    return c.json(result, 201);
   });
   app.openapi(tradeListRoute, async (c) => {
     if (!trades) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
@@ -680,15 +711,17 @@ export function createApp(deps: AppDeps = {}): App {
     return c.json({ type: linked.type, externalId: linked.externalId }, 200);
   });
 
-  const qr =
-    resolved.database && resolved.wechatQr
-      ? createQrLoginService({
-          db: resolved.database,
-          clock: resolved.clock,
-          qr: resolved.wechatQr,
-          ttlMs: resolved.qrTicketTtlMs,
-        })
-      : null;
+  const qr = resolved.database
+    ? createQrLoginService({
+        db: resolved.database,
+        clock: resolved.clock,
+        qr: resolved.wechatQr,
+        ttlMs: resolved.qrTicketTtlMs,
+      })
+    : null;
+  // Keep the legacy unconfigured response for unknown tickets when the official adapter is absent.
+  const canContinueQrLogin = async (ticketId: string) =>
+    Boolean(resolved.wechatQr ?? (await qr?.hasTicket(ticketId)));
   app.use('/v1/auth/wechat/qr*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     c.header('Referrer-Policy', 'no-referrer');
@@ -696,10 +729,24 @@ export function createApp(deps: AppDeps = {}): App {
   });
   app.use('/v1/auth/wechat/qr', rateLimit(QR_TICKET_CREATE_RATE_LIMIT, resolved.clock));
   app.openapi(qrStartRoute, async (c) => {
-    if (!resolved.wechatQr)
+    // Legacy requests omit JSON and start the official flow. An empty body is valid.
+    const contentType = c.req.header('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+    const body = contentType === 'application/json' ? await c.req.text() : '';
+    let options: unknown = {};
+    if (body !== '') {
+      try {
+        options = JSON.parse(body);
+      } catch {
+        return c.json(errorBody('validation_error', '请求格式不合法'), 400);
+      }
+    }
+    const parsed = QrStartRequestSchema.safeParse(options);
+    if (!parsed.success) return c.json(errorBody('validation_error', '二维码模式不合法'), 400);
+    const { mode } = parsed.data;
+    if (!mode && !resolved.wechatQr)
       return c.json(errorBody('wechat_not_configured', '微信登录未配置'), 503);
     if (!qr) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const result = await qr.start();
+    const result = await qr.start(mode);
     setCookie(c, QR_BROWSER_COOKIE, result.browser, {
       httpOnly: true,
       secure: true,
@@ -719,10 +766,11 @@ export function createApp(deps: AppDeps = {}): App {
     rateLimit(QR_TICKET_POLL_RATE_LIMIT, resolved.clock, (c) => c.req.param('ticketId')!),
   );
   app.openapi(qrPollRoute, async (c) => {
-    if (!resolved.wechatQr)
+    const { ticketId } = c.req.valid('param');
+    if (!(await canContinueQrLogin(ticketId)))
       return c.json(errorBody('wechat_not_configured', '微信登录未配置'), 503);
     if (!qr) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const result = await qr.poll(c.req.valid('param').ticketId, getCookie(c, QR_BROWSER_COOKIE));
+    const result = await qr.poll(ticketId, getCookie(c, QR_BROWSER_COOKIE));
     if (result.status !== 'confirmed') return c.json(result, 200);
     setSessionCookie(c, result.token, result.expiresAt);
     return c.json(
@@ -741,7 +789,8 @@ export function createApp(deps: AppDeps = {}): App {
     rateLimit(WECHAT_LOGIN_RATE_LIMIT, resolved.clock),
   );
   app.openapi(qrConfirmRoute, async (c) => {
-    if (!resolved.wechatQr)
+    const { ticketId } = c.req.valid('param');
+    if (!(await canContinueQrLogin(ticketId)))
       return c.json(errorBody('wechat_not_configured', '微信登录未配置'), 503);
     if (!qr || !auth) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
     const header = c.req.header('Authorization');
@@ -751,7 +800,7 @@ export function createApp(deps: AppDeps = {}): App {
     if (!session) return c.json(errorBody('unauthorized', '需要有效的小程序 Bearer 会话'), 401);
     if (session.device !== 'miniprogram')
       return c.json(errorBody('qr_miniprogram_required', '需要小程序会话'), 403);
-    return c.json(await qr.confirm(c.req.valid('param').ticketId, session), 200);
+    return c.json(await qr.confirm(ticketId, session), 200);
   });
 
   app.use('/v1/auth/wechat/login', async (c, next) => {
@@ -929,6 +978,7 @@ export function createApp(deps: AppDeps = {}): App {
     if (err instanceof HTTPException && (err.status === 400 || err.status === 415)) {
       return c.json(errorBody('validation_error', '请求格式不合法'), 400);
     }
+    if (err instanceof WatchlistError) return c.json(errorBody(err.code, err.message), err.status);
     if (err instanceof AuthError || err instanceof ChannelError || err instanceof PositionError) {
       return c.json(errorBody(err.code, err.message), err.status);
     }
@@ -936,9 +986,17 @@ export function createApp(deps: AppDeps = {}): App {
       console.error('[bafang-core] nickname update failed');
       return c.json(errorBody('internal_error', '内部错误'), 500);
     }
+    if (c.req.path === ACCESS_TOKENS_PATH || c.req.path.startsWith(`${ACCESS_TOKENS_PATH}/`)) {
+      console.error('[bafang-core] access token management failed');
+      return c.json(errorBody('internal_error', '内部错误'), 500);
+    }
     if (err instanceof UpstreamError) {
       console.warn('[bafang-core] upstream failure', err.kind, err.status ?? '', err.message);
       return c.json(errorBody('upstream_unavailable', '行情上游暂不可用，请稍后再试'), 502);
+    }
+    if (c.req.path.startsWith('/v1/me/imports/')) {
+      console.error('[bafang-core] Studio import failed', err.name);
+      return c.json(errorBody('internal_error', '内部错误'), 500);
     }
     console.error('[bafang-core] unhandled error', err);
     return c.json(errorBody('internal_error', '内部错误'), 500);
@@ -955,6 +1013,7 @@ export function createApp(deps: AppDeps = {}): App {
   });
 
   const runtime = app as App;
+  runtime.recurringPlans = recurringPlans;
   runtime.settlementJob = settlementJob;
   runtime.runSettlement = () =>
     settlementJob?.run() ?? Promise.resolve({ confirmed: 0, pending: 0, failed: 0, failures: [] });
