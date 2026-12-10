@@ -4,7 +4,6 @@ import { shanghaiDate } from '../clock';
 import type { Db } from '../db';
 import type { IndexService } from '../market/indices';
 import { createPositionService } from '../positions/service';
-import { summarizePositions } from '../positions/summary';
 import { createTradeService } from '../positions/trades';
 import { FundCodeSchema } from '../routes/funds';
 import { MarketIndexSchema } from '../routes/market-indices';
@@ -12,6 +11,8 @@ import { positionCalibrateRoute, positionCreateRoute } from '../routes/positions
 import { switchCreateRoute, tradeCreateRoute } from '../routes/trades';
 import { withLedgerActor } from '../platform/actor';
 import { createWatchlistService, type WatchlistAsset } from '../platform/watchlist';
+import { mcpPositionSummary } from './position-summary';
+import { createTradeReconciliation } from './settlement';
 import { pageResult, pageSchema, type ToolRegistry } from './tools';
 
 const uuid = z.uuid().toLowerCase();
@@ -20,6 +21,7 @@ const positionId = uuid.describe('Your position ID');
 const switchId = uuid.describe('Your switch ID');
 const tradeId = uuid.describe('Pending trade ID');
 const JSON_MEDIA_TYPE = 'application/json';
+const submitTimingHint = 'Provide beforeCutoff when you supply submittedDate.';
 const indexCode = MarketIndexSchema.shape.code;
 const watchlistCode = z
   .union([FundCodeSchema, indexCode])
@@ -32,13 +34,18 @@ function watchlistAsset(code: string): WatchlistAsset {
 
 export function registerLedgerTools(
   { read, write }: ToolRegistry,
-  deps: Omit<Parameters<typeof createPositionService>[0], 'db'> & { db: Db; indices: IndexService },
+  deps: Omit<Parameters<typeof createPositionService>[0], 'db'> & {
+    db: Db;
+    indices: IndexService;
+    settlementRunMinutes?: readonly number[];
+  },
 ) {
   const { db, clock } = deps;
   const positions = createPositionService(deps);
   const trades = createTradeService(deps);
   const channels = createChannelService(db);
   const watchlist = createWatchlistService(deps);
+  const reconcile = createTradeReconciliation(deps);
 
   read(
     'positions_list',
@@ -54,38 +61,47 @@ export function registerLedgerTools(
   );
   read(
     'position_detail',
-    'Read one of your positions, with valuation and pending trade totals.',
+    'Read one of your positions, with valuation and pending trade totals. Use trades_list for confirmation and scheduled checks.',
     z.strictObject({ positionId }),
     ({ positionId }, userId) => positions.get(userId, positionId),
     true,
   );
   read(
     'positions_summary',
-    'Summarize your positions and gains, including cleared positions. Optional channel filter.',
+    'Summarize your positions and gains, including cleared history. See dailyGain for the gain date, confirmation status and coverage of positions with shares.',
     z.strictObject({ channelId }),
-    async ({ channelId }, userId) =>
-      summarizePositions(
-        await positions.list(userId, channelId, true, { limit: 101, requireComplete: true }),
-        shanghaiDate(clock.now()),
-      ),
+    async ({ channelId }, userId) => {
+      const items = await positions.list(userId, channelId, true, {
+        limit: 101,
+        requireComplete: true,
+      });
+      return mcpPositionSummary(items, shanghaiDate(clock.now()));
+    },
     true,
   );
   read(
     'trades_list',
-    'List ledger trade records for one of your positions.',
+    'List ledger trades, confirmation status and scheduled automatic checks for one of your positions. A checkpoint is a scheduled review.',
     pageSchema.extend({ positionId }),
-    async ({ positionId, limit, offset }, userId) =>
-      pageResult(
+    async ({ positionId, limit, offset }, userId) => {
+      const page = pageResult(
         await trades.list(userId, positionId, { limit: limit + 1, offset }),
         limit,
         offset,
-      ),
+      );
+      return { ...page, ...(await reconcile(page.items, userId)) };
+    },
+    true,
   );
   read(
     'switch_detail',
-    'Read both legs of a switch from one of your positions.',
+    'Read both legs of a switch with their ledger confirmation status and scheduled automatic checks.',
     z.strictObject({ switchId }),
-    ({ switchId }, userId) => trades.getSwitch(userId, switchId),
+    async ({ switchId }, userId) => {
+      const detail = await trades.getSwitch(userId, switchId);
+      return { ...detail, ...(await reconcile(detail.items, userId, detail.targetFundCode)) };
+    },
+    true,
   );
   read(
     'watchlist_list',
@@ -123,7 +139,8 @@ export function registerLedgerTools(
     'Record a pending buy or sell in your fund ledger. Records a ledger entry only.',
     z.strictObject({
       positionId,
-      trade: tradeCreateRoute.request.body.content[JSON_MEDIA_TYPE].schema,
+      trade:
+        tradeCreateRoute.request.body.content[JSON_MEDIA_TYPE].schema.describe(submitTimingHint),
     }),
     ({ positionId, trade }, pat, tx) =>
       withLedgerActor({ kind: 'mcp', id: pat.id, name: pat.name }, () =>
@@ -134,7 +151,9 @@ export function registerLedgerTools(
   write(
     'switch_create',
     'Record both pending legs of a same-channel fund switch in your ledger.',
-    switchCreateRoute.request.body.content[JSON_MEDIA_TYPE].schema.safeExtend({ positionId }),
+    switchCreateRoute.request.body.content[JSON_MEDIA_TYPE].schema
+      .safeExtend({ positionId })
+      .describe(submitTimingHint),
     ({ positionId, ...input }, pat, tx) =>
       withLedgerActor({ kind: 'mcp', id: pat.id, name: pat.name }, () =>
         createTradeService({ ...deps, db: tx }).createSwitch(pat.userId, positionId, input),

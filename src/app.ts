@@ -162,6 +162,8 @@ export interface AppDeps {
   bindCodeGenerator?: () => string;
   clock?: Clock;
   tradingCalendar?: TradingCalendar;
+  /** MCP 展示与自动确认任务共用的上海时间轮次。 */
+  settlementRunMinutes?: readonly number[];
   /** 港股交易日历（含半日市）；省略时只按周末判定。 */
   hkTradingCalendar?: SessionCalendar;
   /** 统一上游抓取适配器；测试时整体替换为录制样本。 */
@@ -457,6 +459,7 @@ export function createApp(deps: AppDeps = {}): App {
     database: resolved.database,
     clock: resolved.clock,
     calendar: resolved.tradingCalendar,
+    settlementRunMinutes: deps.settlementRunMinutes,
     funds,
     nav,
     estimates,

@@ -20,7 +20,11 @@ export function registerPlanTools(
   write(
     'plan_create',
     'Create a recurring plan that records scheduled fund buys in your ledger.',
-    createPlanSchema,
+    createPlanSchema.safeExtend({
+      frequencyDay: createPlanSchema.shape.frequencyDay.describe(
+        'Omit for daily. Use ISO weekday 1..7 for weekly or day 1..31 for monthly.',
+      ),
+    }),
     (input, pat, tx) => createPlanService({ ...deps, db: tx }).create(pat.userId, input),
     { destructiveHint: false, openWorldHint: true },
   );

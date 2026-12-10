@@ -1,17 +1,15 @@
 import { z } from 'zod';
-import {
-  ErrorCode,
-  McpError,
-  type CallToolResult,
-  type Tool,
-} from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { Clock } from '../clock';
 import type { Db } from '../db';
 import { mcpWrite, type Pat, type Transaction } from './idempotency';
 import { toolResult } from './results';
+import { invalidToolArguments } from './validation';
 
 const requestId = z
   .string()
+  .min(1)
+  .max(128)
   .regex(/^[A-Za-z0-9._:-]{1,128}$/)
   .describe('Unique key for this write. Use the same key and arguments only when retrying.');
 const MAX_OFFSET = 10_000;
@@ -46,12 +44,17 @@ export function createToolRegistry(db: Db, clock: Clock) {
     const inputSchema = z.toJSONSchema(schema, {
       io: 'input',
       target: 'draft-07',
-    }) as Tool['inputSchema'];
+    });
     tools.set(name, {
-      definition: { name, description, inputSchema, annotations },
+      definition: {
+        name,
+        description,
+        inputSchema: inputSchema as Tool['inputSchema'],
+        annotations,
+      },
       async call(args, pat) {
         const input = schema.safeParse(args ?? {});
-        if (!input.success) throw new McpError(ErrorCode.InvalidParams, 'Invalid tool arguments');
+        if (!input.success) throw invalidToolArguments(inputSchema, input.error.issues);
         return execute(input.data, pat);
       },
     });

@@ -182,4 +182,82 @@ describe('MCP Streamable HTTP transport', () => {
     expect(limited.status).toBe(429);
     expect(limited.headers.get('Retry-After')).toBe('60');
   });
+
+  it('reports safe argument paths and bounds without disclosing submitted names or values', async () => {
+    const marker = 'synthetic-private-marker';
+    const cases = [
+      { name: 'trades_list', arguments: { positionId: pat.id, limit: 99, offset: -123 } },
+      { name: 'fund_estimates', arguments: { codes: [marker] } },
+      { name: 'fund_estimates', arguments: { codes: Array.from({ length: 21 }, () => marker) } },
+      { name: 'plan_update', arguments: { id: pat.id, requestId: 'test', frequencyDay: -123 } },
+      {
+        name: 'plan_create',
+        arguments: {
+          channelId: pat.id,
+          requestId: 'test',
+          fundCode: '900101',
+          amount: '1',
+          frequency: 'weekly',
+          frequencyDay: 9,
+        },
+      },
+      {
+        name: 'trade_record',
+        arguments: {
+          requestId: marker.repeat(10),
+          positionId: pat.id,
+          trade: { type: 'buy', amount: marker, feeRate: '0', [marker]: marker },
+        },
+      },
+      {
+        name: 'trade_record',
+        arguments: {
+          requestId: 'test',
+          positionId: pat.id,
+          trade: { type: 'buy', amount: '1', feeRate: '0', submittedDate: '2026-11-06' },
+        },
+      },
+      { name: 'fund_search', arguments: [marker] },
+    ];
+    const expected = [
+      ['limit', '1..50', 'offset', '0..10000'],
+      ['codes.0'],
+      ['codes', '1..20'],
+      ['frequencyDay', '1..31', 'null'],
+      ['frequencyDay', '1..7'],
+      ['requestId', '1..128', 'trade.amount'],
+      ['trade', 'beforeCutoff', 'submittedDate'],
+      ['arguments'],
+    ];
+    for (const [index, params] of cases.entries()) {
+      const response = await rpc('tools/call', params);
+      const reply = (await response.json()) as { error: { code: number; message: string } };
+      expect(reply.error.code).toBe(-32602);
+      for (const detail of expected[index]!) expect(reply.error.message).toContain(detail);
+      expect(JSON.stringify(reply)).not.toContain(marker);
+      expect(reply.error.message).not.toMatch(/99|-123|\^/);
+    }
+  });
+
+  it('identifies the calendar behind the batch status without assigning a market or source to each fund', async () => {
+    const response = await rpc('tools/call', {
+      name: 'fund_estimates',
+      arguments: { codes: ['040046', '999999'] },
+    });
+    const reply = await response.json();
+    expect(reply).toMatchObject({
+      result: {
+        structuredContent: {
+          market: 'cn',
+          timeZone: 'Asia/Shanghai',
+          marketStatus: 'trading',
+          time: '2026-11-06T02:00:00.000Z',
+          items: [
+            { code: '040046', status: 'unavailable', estimate: null },
+            { code: '999999', status: 'unavailable', estimate: null },
+          ],
+        },
+      },
+    });
+  });
 });

@@ -48,6 +48,7 @@ export function toolFailure(error: unknown): CallToolResult {
     error instanceof AuthError
   ) {
     ({ code, message } = error);
+    if (error instanceof PositionError && code === 'fund_not_found') message = '基金不存在';
   } else if (error instanceof UpstreamError) {
     code = 'upstream_unavailable';
     message = '行情上游暂不可用';

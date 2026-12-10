@@ -369,7 +369,7 @@ export function startSettlementScheduler(
         const summary = await job.run();
         console.log(
           '[bafang-core] trade settlement',
-          JSON.stringify({ round: `${date} ${formatMinutes(round)}`, ...summary }),
+          JSON.stringify({ round: `${date} ${formatSettlementRound(round)}`, ...summary }),
         );
       } catch (error) {
         console.error('[bafang-core] trade settlement failed', error);
@@ -396,6 +396,6 @@ export function startSettlementScheduler(
   return scheduler;
 }
 
-function formatMinutes(minutes: number): string {
+export function formatSettlementRound(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 }
