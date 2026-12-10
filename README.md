@@ -112,6 +112,13 @@ docker compose up -d
 - `DELETE /v1/me/login-methods/{type}` 解绑；仅剩一种时返回 409 `login_method_last`，未关联该类型返回 404 `login_method_not_found`。**解绑后再用该标识登录会新建一个用户**（与首次登录相同），不会回到原用户。
 - 并发：登录、关联（含转移空用户）、解绑使用同一把按身份（类型 + 外部标识）计算的事务级 advisory lock，统一顺序为先身份锁、再按 id 升序锁用户行。同一身份的登录与关联串行执行：关联在前则登录落在接收用户上；登录在前则其会话属于随后被转移删除的空用户（与先登录再关联的顺序执行结果一致）。
 
+### 用户昵称
+
+- `GET /v1/me` 的 `user` 包含 `id`、`nickname` 和 `nicknamePromptPending`。已有用户与新用户首次读取时均为 `nickname: null`、`nicknamePromptPending: true`，直到用户设置或跳过昵称。
+- 已登录用户通过 `PUT /v1/me/nickname` 提交 `{ "nickname": "小明" }`，或提交 `{ "nickname": null }` 跳过或清除。成功返回 200，响应的 `user.nicknamePromptPending` 为 `false`，选择会保存在服务端并在各设备同步。昵称可重复，去除首尾空白后须为 1 到 20 个 Unicode 码点，可包含内部空格，禁止控制字符。
+- 设置昵称时只向微信审核接口提交当前用户已关联的微信标识和昵称。未关联微信返回 409 `nickname_wechat_required`，审核拒绝返回 422 `nickname_rejected`，审核不可用返回 503 `nickname_check_unavailable`。这些失败保留原有昵称和提示状态。跳过或清除无需微信关联及审核。
+- 登录方式归并时优先保留当前用户的选择，包括跳过。当前用户尚未选择时，继承被归并用户已完成的选择。
+
 ### 行情接口
 
 - **匿名只读 + 限流：** `/v1/funds/*` 与 `/v1/market/*` 不需要登录，按客户端 IP 每分钟 60 次（固定窗口，进程内），超出返回 429 `rate_limited` 与 `Retry-After`。客户端 IP 取 `X-Forwarded-For` 的最右一项（部署时 core 位于 Caddy 之后，由 Caddy 追加），没有该请求头时取连接对端地址；因此 core 不应绕过 Caddy 直接暴露在公网上。

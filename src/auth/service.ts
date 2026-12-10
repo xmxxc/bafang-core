@@ -17,6 +17,7 @@ import { userHasPositions as queryUserHasPositions } from '../positions/service'
 import type { ErrorCode } from '../errors';
 import type { Mailer } from './mailer';
 import { generateSessionToken, generateVerificationCode, hmacSha256Hex, sha256Hex } from './token';
+import type { WeChatNicknameCheck } from './wechat-nickname';
 
 /** 会话所属的设备类型：网页（httpOnly Cookie）或小程序（请求头）。 */
 export type Device = 'web' | 'miniprogram';
@@ -30,7 +31,7 @@ export class AuthError extends Error {
   constructor(
     readonly code: ErrorCode,
     message: string,
-    readonly status: 400 | 401 | 403 | 404 | 409 | 429 | 502 | 503,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 422 | 429 | 502 | 503,
   ) {
     super(message);
     this.name = 'AuthError';
@@ -69,6 +70,12 @@ export interface SessionInfo {
   device: Device;
 }
 
+interface UserProfile {
+  id: string;
+  nickname: string | null;
+  nicknamePromptPending: boolean;
+}
+
 export interface AuthService {
   requestCode(email: string, purpose?: VerificationPurpose): Promise<void>;
   loginWithEmail(
@@ -98,10 +105,11 @@ export interface AuthService {
   ): Promise<{ userId: string; token: string; device: 'miniprogram'; expiresAt: Date }>;
   authenticate(token: string): Promise<SessionInfo | null>;
   me(userId: string): Promise<{
-    id: string;
+    user: UserProfile;
     loginMethods: { type: LoginMethodType; externalId: string }[];
     channels: { id: string; name: string }[];
   }>;
+  updateNickname(session: SessionInfo, nickname: string | null): Promise<UserProfile>;
 }
 
 type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0];
@@ -109,6 +117,23 @@ export type UserPositionsChecker = (tx: Transaction, userId: string) => Promise<
 
 /** 在当前事务里查询用户是否有任何持仓（含已清仓），用于空用户判定。 */
 export const userHasPositions: UserPositionsChecker = queryUserHasPositions;
+
+const userProfileColumns = { id: users.id, nickname: users.nickname, promptedAt: users.promptedAt };
+
+function userProfile(
+  row: Pick<typeof users.$inferSelect, keyof typeof userProfileColumns>,
+): UserProfile {
+  return { id: row.id, nickname: row.nickname, nicknamePromptPending: row.promptedAt === null };
+}
+
+async function wechatLoginMethod(db: Db | Transaction, userId: string) {
+  const [method] = await db
+    .select({ id: loginMethods.id, externalId: loginMethods.externalId })
+    .from(loginMethods)
+    .where(and(eq(loginMethods.userId, userId), eq(loginMethods.type, 'wechat')))
+    .limit(1);
+  return method;
+}
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -129,6 +154,7 @@ export function createAuthService(deps: {
   db: Db;
   mailer: Mailer;
   clock: Clock;
+  wechatNickname?: WeChatNicknameCheck;
   hasPositions?: UserPositionsChecker;
   bindCodeSecret?: string;
   bindCodeGenerator?: () => string;
@@ -171,7 +197,12 @@ export function createAuthService(deps: {
         return { userId: owner.id };
       }
     }
-    const [created] = await tx.insert(users).values({}).returning({ id: users.id });
+    // 依赖数据库默认值，迁移测试可用同一登录路径创建升级前的用户。
+    const {
+      rows: [created],
+    } = await tx.execute<{ id: string }>(
+      sql`INSERT INTO ${users} DEFAULT VALUES RETURNING ${users.id}`,
+    );
     if (!created) throw new Error('创建用户失败');
     await tx.insert(loginMethods).values({ userId: created.id, type, externalId });
     await tx
@@ -228,8 +259,14 @@ export function createAuthService(deps: {
 
     // 用户行锁内重读：持有者可能已被并发转移删除，登录方式随之级联消失。
     const [target] = await tx
-      .select({ id: loginMethods.id, userId: loginMethods.userId })
+      .select({
+        id: loginMethods.id,
+        userId: loginMethods.userId,
+        nickname: users.nickname,
+        promptedAt: users.promptedAt,
+      })
       .from(loginMethods)
+      .innerJoin(users, eq(users.id, loginMethods.userId))
       .where(and(eq(loginMethods.type, type), eq(loginMethods.externalId, externalId)))
       .limit(1);
     if (!target) {
@@ -249,6 +286,12 @@ export function createAuthService(deps: {
       WHERE user_id = ${target.userId}
       ON CONFLICT (user_id, fund_code) DO NOTHING
     `);
+    if (target.promptedAt !== null) {
+      await tx
+        .update(users)
+        .set({ nickname: target.nickname, promptedAt: target.promptedAt })
+        .where(and(eq(users.id, currentUserId), isNull(users.promptedAt)));
+    }
     await tx
       .update(loginMethods)
       .set({ userId: currentUserId })
@@ -724,6 +767,8 @@ export function createAuthService(deps: {
     },
 
     async me(userId) {
+      const [user] = await db.select(userProfileColumns).from(users).where(eq(users.id, userId));
+      if (!user) throw new AuthError('unauthorized', '未登录或会话已失效', 401);
       const methods = await db
         .select({ type: loginMethods.type, externalId: loginMethods.externalId })
         .from(loginMethods)
@@ -734,13 +779,67 @@ export function createAuthService(deps: {
         .where(eq(channels.userId, userId))
         .orderBy(channels.sortOrder);
       return {
-        id: userId,
+        user: userProfile(user),
         loginMethods: methods.map((m) => ({
           type: m.type as LoginMethodType,
           externalId: m.externalId,
         })),
         channels: userChannels,
       };
+    },
+
+    async updateNickname({ userId, sessionId }, nickname) {
+      let checkedMethodId: string | undefined;
+      if (nickname !== null) {
+        const method = await wechatLoginMethod(db, userId);
+        if (!method) throw new AuthError('nickname_wechat_required', '请先关联微信登录方式', 409);
+
+        let decision: Awaited<ReturnType<WeChatNicknameCheck['check']>> | undefined;
+        try {
+          decision = await deps.wechatNickname?.check(method.externalId, nickname);
+        } catch {
+          // 审核错误可能包含外部标识或昵称，统一按审核不可用处理。
+        }
+        if (decision === 'rejected') {
+          throw new AuthError('nickname_rejected', '昵称未通过审核，请修改后重试', 422);
+        }
+        if (decision !== 'pass') {
+          throw new AuthError('nickname_check_unavailable', '昵称审核暂不可用，请稍后重试', 503);
+        }
+        checkedMethodId = method.id;
+      }
+
+      return db.transaction(async (tx) => {
+        // 登录方式的转移和解绑都持有用户行锁；审核结束后再持锁复核。
+        const locked = await lockUsers(tx, [userId]);
+        if (!locked.has(userId)) throw new AuthError('unauthorized', '未登录或会话已失效', 401);
+        const [active] = await tx
+          .select({ id: sessions.id })
+          .from(sessions)
+          .where(
+            and(
+              eq(sessions.id, sessionId),
+              eq(sessions.userId, userId),
+              isNull(sessions.revokedAt),
+              gt(sessions.expiresAt, clock.now()),
+            ),
+          )
+          .for('share');
+        if (!active) throw new AuthError('unauthorized', '未登录或会话已失效', 401);
+        if (checkedMethodId !== undefined) {
+          const current = await wechatLoginMethod(tx, userId);
+          if (current?.id !== checkedMethodId) {
+            throw new AuthError('nickname_wechat_required', '微信登录方式已变更，请重试', 409);
+          }
+        }
+        const [updated] = await tx
+          .update(users)
+          .set({ nickname, promptedAt: clock.now() })
+          .where(eq(users.id, userId))
+          .returning(userProfileColumns);
+        if (!updated) throw new AuthError('unauthorized', '未登录或会话已失效', 401);
+        return userProfile(updated);
+      });
     },
   };
 }

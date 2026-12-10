@@ -32,11 +32,15 @@ it('upgrades 0000–0011 to 0012, preserves the existing user and delivers their
     });
     expect(login.status).toBe(200);
     const mini = (await login.json()) as WeChatLoginResponse;
-    const original = await (
-      await app.request('/v1/me', { headers: { Authorization: `Bearer ${mini.token}` } })
-    ).json();
     await migrateSchema(database.pool, MIGRATIONS_FOLDER, database.schema);
     await migrateSchema(database.pool, MIGRATIONS_FOLDER, database.schema);
+    const me = await app.request('/v1/me', { headers: { Authorization: `Bearer ${mini.token}` } });
+    expect(me.status).toBe(200);
+    const original = await me.json();
+    expect(original).toMatchObject({
+      user: { ...mini.user, nickname: null, nicknamePromptPending: true },
+      channels: [{ name: '支付宝' }, { name: '天天基金' }, { name: '未指定' }],
+    });
     const start = await app.request('/v1/auth/wechat/qr', { method: 'POST' });
     expect(start.status).toBe(201);
     const { ticketId } = (await start.json()) as { ticketId: string };

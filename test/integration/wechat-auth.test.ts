@@ -55,7 +55,7 @@ describe('WeChat login over HTTP with real PostgreSQL and a fake WeChat adapter'
       token: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
     });
     const me = await current(app, body.token);
-    expect(me.user).toEqual(body.user);
+    expect(me.user).toEqual({ ...body.user, nickname: null, nicknamePromptPending: true });
     expect(me.loginMethods).toEqual([{ type: 'wechat', externalId: 'wechat-user' }]);
     expect(me.channels.map((channel) => channel.name)).toEqual(['支付宝', '天天基金', '未指定']);
     expect((await app.request('/v1/me')).status).toBe(401);

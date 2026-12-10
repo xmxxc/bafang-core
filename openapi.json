@@ -121,6 +121,9 @@
                   "wechat_not_configured",
                   "wechat_code_invalid",
                   "wechat_unavailable",
+                  "nickname_wechat_required",
+                  "nickname_rejected",
+                  "nickname_check_unavailable",
                   "qr_browser_invalid",
                   "qr_ticket_invalid",
                   "qr_ticket_expired",
@@ -1897,7 +1900,7 @@
         "type": "object",
         "properties": {
           "user": {
-            "$ref": "#/components/schemas/UserSummary"
+            "$ref": "#/components/schemas/UserProfile"
           },
           "loginMethods": {
             "type": "array",
@@ -1917,6 +1920,60 @@
           "loginMethods",
           "channels"
         ]
+      },
+      "UserProfile": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UserSummary"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "nickname": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "用户昵称，未设置时为 null"
+              },
+              "nicknamePromptPending": {
+                "type": "boolean",
+                "description": "用户尚未设置或跳过昵称"
+              }
+            },
+            "required": [
+              "nickname",
+              "nicknamePromptPending"
+            ]
+          }
+        ]
+      },
+      "NicknameUpdateResult": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/UserProfile"
+          }
+        },
+        "required": [
+          "user"
+        ]
+      },
+      "NicknameUpdate": {
+        "type": "object",
+        "properties": {
+          "nickname": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "去除首尾空白后须为 1 到 20 个 Unicode 码点，可包含内部空格，禁止控制字符。null 表示跳过或清除。"
+          }
+        },
+        "required": [
+          "nickname"
+        ],
+        "additionalProperties": false
       },
       "LoginMethodDisplay": {
         "type": "object",
@@ -6203,7 +6260,15 @@
           "auth"
         ],
         "summary": "当前用户",
-        "description": "返回当前登录用户、已关联的登录方式与渠道列表。",
+        "description": "返回当前登录用户的昵称与提示状态、已关联的登录方式以及渠道列表。",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "当前用户信息",
@@ -6237,6 +6302,105 @@
           },
           "503": {
             "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/nickname": {
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "设置、清除或跳过昵称",
+        "description": "仅更新当前用户。设置昵称须关联微信登录方式并通过审核。成功后昵称提示状态为 false。",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NicknameUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "昵称选择已保存",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NicknameUpdateResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "validation_error：请求参数不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized：未登录或会话已失效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "nickname_wechat_required：微信登录方式未关联或已变更",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "nickname_rejected：昵称未通过审核",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "nickname_check_unavailable：昵称审核暂不可用；database_unavailable：数据库不可用",
             "content": {
               "application/json": {
                 "schema": {

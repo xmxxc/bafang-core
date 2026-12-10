@@ -7,6 +7,7 @@ import {
   QR_TICKET_TTL_MS,
   QR_BROWSER_GRACE_MS,
 } from './auth/qr-login';
+import type { WeChatNicknameCheck } from './auth/wechat-nickname';
 import type { WeChatQrCode } from './auth/wechat-qr';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { setCookie, getCookie, deleteCookie } from 'hono/cookie';
@@ -35,6 +36,7 @@ import {
   emailLoginRoute,
   logoutRoute,
   meRoute,
+  nicknameUpdateRoute,
   githubStartRoute,
   githubCallbackRoute,
   wechatLoginRoute,
@@ -133,6 +135,8 @@ export interface AppDeps {
   github?: GitHubLogin;
   /** 微信 code2session 适配器；测试时替换为假实现。 */
   wechat?: WeChatCode2Session;
+  /** 微信昵称审核适配器。 */
+  wechatNickname?: WeChatNicknameCheck;
   /** 小程序码适配器；测试可替换为假图片或假 HTTP 出口。 */
   wechatQr?: WeChatQrCode;
   /** 扫码票据有效毫秒数，默认 5 分钟。 */
@@ -157,6 +161,7 @@ export interface ResolvedDeps {
   mailer: Mailer;
   github: GitHubLogin | undefined;
   wechat: WeChatCode2Session | undefined;
+  wechatNickname: WeChatNicknameCheck | undefined;
   wechatQr: WeChatQrCode | undefined;
   qrTicketTtlMs: number;
   bindCodeSecret: string | undefined;
@@ -187,6 +192,7 @@ export function resolveDeps(deps: AppDeps = {}): ResolvedDeps {
     database: deps.database,
     github: deps.github,
     wechat: deps.wechat,
+    wechatNickname: deps.wechatNickname,
     wechatQr: deps.wechatQr,
     qrTicketTtlMs: deps.qrTicketTtlMs ?? QR_TICKET_TTL_MS,
     bindCodeSecret,
@@ -431,6 +437,7 @@ export function createApp(deps: AppDeps = {}): App {
         db: resolved.database,
         mailer: resolved.mailer,
         clock: resolved.clock,
+        wechatNickname: resolved.wechatNickname,
         hasPositions: deps.hasUserPositions,
         bindCodeSecret: resolved.bindCodeSecret,
         bindCodeGenerator: deps.bindCodeGenerator,
@@ -891,16 +898,17 @@ export function createApp(deps: AppDeps = {}): App {
 
   app.openapi(meRoute, async (c) => {
     if (!auth) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
-    const { userId } = getAuth(c);
-    const current = await auth.me(userId);
-    return c.json(
-      {
-        user: { id: current.id },
-        loginMethods: current.loginMethods,
-        channels: current.channels,
-      },
-      200,
-    );
+    return c.json(await auth.me(getAuth(c).userId), 200);
+  });
+
+  app.use(nicknameUpdateRoute.path, async (c, next) => {
+    if (!requireLogin) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    return requireLogin(c, next);
+  });
+  app.openapi(nicknameUpdateRoute, async (c) => {
+    if (!auth) return c.json(errorBody('database_unavailable', '数据库不可用'), 503);
+    const { nickname } = c.req.valid('json');
+    return c.json({ user: await auth.updateNickname(getAuth(c), nickname) }, 200);
   });
 
   app.openapi(loginMethodsRoute, async (c) => {
@@ -921,12 +929,16 @@ export function createApp(deps: AppDeps = {}): App {
     if (err instanceof HTTPException && (err.status === 400 || err.status === 415)) {
       return c.json(errorBody('validation_error', '请求格式不合法'), 400);
     }
+    if (err instanceof AuthError || err instanceof ChannelError || err instanceof PositionError) {
+      return c.json(errorBody(err.code, err.message), err.status);
+    }
+    if (c.req.path === nicknameUpdateRoute.path) {
+      console.error('[bafang-core] nickname update failed');
+      return c.json(errorBody('internal_error', '内部错误'), 500);
+    }
     if (err instanceof UpstreamError) {
       console.warn('[bafang-core] upstream failure', err.kind, err.status ?? '', err.message);
       return c.json(errorBody('upstream_unavailable', '行情上游暂不可用，请稍后再试'), 502);
-    }
-    if (err instanceof AuthError || err instanceof ChannelError || err instanceof PositionError) {
-      return c.json(errorBody(err.code, err.message), err.status);
     }
     console.error('[bafang-core] unhandled error', err);
     return c.json(errorBody('internal_error', '内部错误'), 500);

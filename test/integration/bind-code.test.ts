@@ -410,9 +410,8 @@ describe('binding codes over HTTP', () => {
       body: JSON.stringify({ code: 'retry', bindCode: '654321' }),
     });
     const secondMe = await target.request('/v1/me', { headers: { Cookie: second } });
-    expect(await response.json()).toMatchObject({
-      user: ((await secondMe.json()) as { user: { id: string } }).user,
-    });
+    const { user } = (await secondMe.json()) as { user: { id: string } };
+    expect(await response.json()).toMatchObject({ user: { id: user.id } });
   });
 
   it('retries collisions with its own active code and preserves it when all five candidates collide', async () => {
