@@ -548,13 +548,28 @@ export const loginMethodDeleteRoute = createRoute({
 });
 
 const QrTicketIdSchema = z.string().regex(/^[A-Za-z0-9_-]{32}$/);
+export const QrStartRequestSchema = z.strictObject({ mode: z.literal('manual').optional() });
+
 export const qrStartRoute = createRoute({
   method: 'post',
   path: '/v1/auth/wechat/qr',
   tags: ['auth'],
   summary: '申请扫码登录票据',
   description:
-    '匿名申请，返回带票据 scene 的小程序码图片（base64）。默认有效 5 分钟，临时 __Host-bafang_qr Cookie 绑定发起浏览器，在票据到期后额外保留 5 分钟供读取过期状态。IP 每分钟最多 5 次。',
+    '匿名申请，默认生成带票据 scene 的官方小程序码。选择 manual 生成普通 PNG 二维码，由小程序内「我的 → 扫一扫登录网页」识别。票据默认有效 5 分钟，临时 __Host-bafang_qr Cookie 绑定发起浏览器，在票据到期后额外保留 5 分钟供读取过期状态。IP 每分钟最多 5 次。',
+  request: {
+    body: {
+      required: false,
+      content: {
+        // The handler validates JSON while preserving older requests with an empty body.
+        'application/json': {
+          schema: z.toJSONSchema(QrStartRequestSchema, {
+            target: 'openapi-3.0',
+          }) as { type: 'object' },
+        },
+      },
+    },
+  },
   responses: {
     201: {
       description: '票据已生成',
@@ -571,6 +586,7 @@ export const qrStartRoute = createRoute({
         },
       },
     },
+    400: { description: 'validation_error：二维码模式请求不合法', content: errorContent },
     429: { description: 'rate_limited：请求过于频繁', content: errorContent },
     500: { description: '内部错误', content: errorContent },
     502: { description: 'wechat_unavailable：小程序码生成失败', content: errorContent },

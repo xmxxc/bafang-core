@@ -184,6 +184,34 @@ describe('binding codes over HTTP', () => {
     });
   });
 
+  it('preserves a separate account with an import receipt and no positions', async () => {
+    const target = app();
+    const mini = await miniLogin(target, 'imported');
+    await db.pool.query(
+      "INSERT INTO import_batches (user_id,batch_id,content_hash,report) VALUES ($1,'batch','hash','{}')",
+      [mini.user.id],
+    );
+    const web = await webLogin(target);
+    const ticket = await target.request('/v1/auth/bind-code', {
+      method: 'POST',
+      headers: { Cookie: web },
+    });
+    const { code: bindCode } = (await ticket.json()) as { code: string };
+    const result = await target.request('/v1/auth/wechat/bind', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'imported', bindCode }),
+    });
+    expect(result.status).toBe(409);
+    expect((await result.json()) as object).toMatchObject({
+      error: { code: 'login_method_conflict' },
+    });
+    expect(
+      (await db.pool.query('SELECT 1 FROM import_batches WHERE user_id=$1', [mini.user.id]))
+        .rowCount,
+    ).toBe(1);
+  });
+
   it('rejects a WeChat identity that belongs to a user with positions', async () => {
     const target = app({ hasUserPositions: async () => true });
     await miniLogin(target, 'held');

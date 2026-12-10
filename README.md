@@ -208,7 +208,7 @@ docker compose up -d
 - `amount` 必须大于 0，是最多 16 位整数、2 位小数的十进制字符串；`feeRate` 是 0–1 的比值字符串，最多 6 位小数（`"0.0015"` 表示 0.15%），返回固定 6 位。不接受 JSON 数字、科学计数法或超精度输入，返回 400 `validation_error`。每次 POST 都新建一笔，网络失败后重试可能重复记录。
 - `submittedDate` 缺省为注入时钟的上海日期；`beforeCutoff` 缺省按注入时钟是否早于上海 15:00 判断，15:00 整属于截止后。手动填写提交日时必须同时给出 `beforeCutoff`（支持补录）。非交易日或截止后提交，申请交易日顺延到下一个交易日；之后再按 T+N 推算确认日，全部复用注入的 A 股交易日历。
 - N 直接读取现有基金详情的 `settlement.tPlusN`：上游有值则采用；缺失时沿用基金信息的类别默认值，普通/ETF 联接 T+1、QDII T+2。理由：父 spec 明确要求基金规则及类别回退，现有基金信息接口已经提供这一入口。本票不另设一套固定规则。基金不存在返回 404 `fund_not_found`，获取规则失败返回 502 `upstream_unavailable`；日期推算结果随交易保存。
-- `Trade` 包含 `type`（`buy/sell/switch_out/switch_in`）、`status`（`pending/confirmed`）、`submittedDate`、`beforeCutoff`、`applicationDate`、`settlementDate`、`amount`（2 位）/`shares`（4 位）、`feeRate`、`confirmedNav`、`confirmedShares`、`switchId`、`source`。支持提交 `buy` 与 `sell`；减仓在途 `amount` 为 `null`，确认后写入到账金额；在途时确认净值与确认份额为 `null`，来源强制为 `web`。来源使用 text，为后续访问令牌名保留空间。
+- `Trade` 包含 `type`（`buy/sell/switch_out/switch_in`）、`status`（`pending/confirmed`）、`submittedDate`、`beforeCutoff`、`applicationDate`、`settlementDate`、`amount`（2 位）/`shares`（4 位）、`feeRate`、`confirmedNav`、`confirmedShares`、`switchId`、`source` 和 `provenance`。支持提交 `buy` 与 `sell`；减仓在途 `amount` 为 `null`，确认后写入到账金额；在途时确认净值与确认份额为 `null`。服务端在提交时记录[交易来源](docs/trade-provenance.md)。
 - 持仓详情、列表、新建和校准响应提供 `pendingAmount`（加仓在途金额合计，2 位，缺省 `"0.00"`）；在途不影响份额、成本或持有收益。校准不改变在途交易；删除持仓通过外键级联删除所有交易。
 - 仅在上海日期早于确认日、且状态仍为 `pending` 时可撤销，否则返回 409 `trade_not_cancellable`。确认日已到而净值未出时仍为在途，但也不可撤销。减仓沿用同样撤销规则。调仓从任一侧撤销时要求两侧均符合撤销条件，两笔一起删除。
 
@@ -259,6 +259,14 @@ docker compose up -d
 自算估值按天天基金 → 新浪 → 自算回退。普通基金使用季报披露重仓股的原始权重，未披露部分贡献按 0 建模，仅表示部分持仓参考模型；缺任一必要报价不可用。名单必须能证明是完整披露（目前只有东方财富）：当天名单来自新浪回退（只列 A 股，`holdingsFallback: true`）时，当前估值与分时自算都为 `unavailable`，同日缓存命中也一样，次日东方财富恢复后重新可用；重仓股接口照常展示新浪子集并标明来源。ETF 联接通过官方基金页的明确关系及沪深交易所基金类别、上市日期核实母 ETF（含股票、黄金、债券及官方确认的其他境内 ETF 类别），再使用腾讯行情（不可用或不可信时回退同花顺）。`calculation` 给出报告期、披露权重、母 ETF 和报价时间范围；估值时间取最早参与报价。参与报价与重仓股接口同一口径，按各自被取回（观察）的时刻判定：报价时间不得晚于取回时刻，并在该时刻满足时段与五分钟新鲜度规则；全部报价到齐后再按完成时刻复核一次。天天基金、新浪的估值同样按各自返回的时刻判定，不得晚于返回时刻。因此取价慢时仍能使用请求开始后才产生的有效快照，估值时间可能略晚于响应顶层的请求时刻 `time`；晚于取回时刻的未来数据或返回时已过期的报价仍为 `unavailable`。分时每条成分序列按它自己的取回时刻过滤，不借用其他较慢序列的时刻；取回时上海日期已不是请求当天的，整份分时为 `unavailable`，不把旧日序列当作当天。
 
 `GET /v1/funds/{code}/estimates/intraday` 返回当天真实交易标签上的参考估值及 `coverage`。普通基金仅合并所有披露重仓股共有的时间标签；ETF 联接使用已核实母 ETF 的历史分时。正常盘后附带标签、未来点和跨日序列过滤，盘前/休市为空；每只成分股先取同花顺分时；同花顺传输失败、协议错误、与自身快照不一致或序列不是当天时，这只股票改用腾讯分时，腾讯同样要求当天、标签不晚于取回时刻、昨收与独立的腾讯实时报价一致、最后一分钟与该报价相差不超过昨收 0.5%，且报价在取回时满足时段与新鲜度规则。`calculation.quoteSource` 标明分时来自 `ths`、`tencent` 或 `mixed`。两个来源都给不出可信序列时沿用原有行为：同花顺报错的返回统一 502，同花顺序列不是当天的该股没有标签、整份 `unavailable`。坏协议、无效日期/价格及昨收冲突返回统一 502。序列不插值补齐，不保证完整覆盖全天。
+
+## 三端账本
+
+Studio 网页、微信小程序和个人 MCP 客户端通过同一 Core 账户读写账本。以下文档描述各入口支持的操作和来源标记。
+
+- [远程 MCP 工具与客户端连接](docs/mcp-tools.md)和[个人访问令牌](docs/access-tokens.md)
+- [自选与锚点](docs/watchlist.md)、[定投计划](docs/recurring-plans.md)和[交易来源](docs/trade-provenance.md)
+- [Studio 数据导入格式 v1](docs/studio-import-v1.md)和[导出与注销](docs/account-lifecycle.md)
 
 ## 测试
 
@@ -332,10 +340,12 @@ A 股与港股的交易日历都由 core 自己维护：特殊日期按市场、
 
 ### 扫码登录
 
-- 与小程序登录共用 `WECHAT_APP_ID` / `WECHAT_APP_SECRET`；缺失时三个扫码接口均返回 503 `wechat_not_configured`。`WECHAT_QR_TTL_SECONDS` 配置票据有效期（60–600 秒，默认 300 秒）。先执行 `pnpm db:migrate` 应用 `0012`。
-- 网页匿名 `POST /v1/auth/wechat/qr`，返回 `{ ticketId, expiresAt, image: { contentType, base64 } }`，图片可用 `data:<contentType>;base64,<base64>` 展示。票据是密码学随机的 192 位值，以 32 个 base64url 字符直接作为小程序码 `scene`，符合微信的长度/字符限制；数据库只存票据和浏览器凭据的 SHA-256。小程序码默认打开 glance 首页，glance 从 `scene` 取票据，展示确认登录按钮。
-- 申请时下发 `__Host-bafang_qr` 临时 Cookie（httpOnly、Secure、SameSite=Lax、Path=/，在票据到期后继续保留 5 分钟，供网页读取已过期状态，不能延长票据有效期）。浏览器轮询必须保留并携带它；每次新申请会替换浏览器的临时 Cookie，旧票据需重新申请。Cookie 缺失、错误或票据不存在时返回 403 `qr_browser_invalid`，票据 id 单独泄露不能领取会话。本地联调使用 HTTPS/受信 localhost。
-- glance 以自己的有效小程序会话 `Authorization: Bearer <token>` 调用 `POST /v1/auth/wechat/qr/{ticketId}/confirm`，成功返回 `{ status: "confirmed" }`。未登录、失效会话或仅携带 Cookie 返回 401 `unauthorized`，网页 Bearer 会话返回 403 `qr_miniprogram_required`；不存在/过期/已确认/已消费分别返回 `qr_ticket_invalid` (404)、`qr_ticket_expired` (400)、`qr_ticket_confirmed` (409)、`qr_ticket_used` (409)。确认者决定网页会话的用户归属，并发确认仅一个成功。
+- 网页匿名 `POST /v1/auth/wechat/qr`，返回 `{ ticketId, expiresAt, image: { contentType, base64 } }`，图片可用 `data:<contentType>;base64,<base64>` 展示。`WECHAT_QR_TTL_SECONDS` 配置票据有效期（60–600 秒，默认 300 秒）。先执行 `pnpm db:migrate` 应用 `0012`。票据由 192 个随机位组成，以 32 个 base64url 字符表示。数据库只保存票据和浏览器凭据的 SHA-256 哈希。
+- **官方小程序码**。空请求沿用官方小程序码，采用与小程序登录相同的 `WECHAT_APP_ID` / `WECHAT_APP_SECRET`。缺少配置时返回 503 `wechat_not_configured`。用微信「扫一扫」打开 glance 首页，由 glance 读取 `scene` 中的票据并展示确认按钮。`WECHAT_QR_ENV_VERSION` 控制官方码打开的版本，默认为 `release`。
+- **普通二维码**。以 `Content-Type: application/json` 发送 `{"mode":"manual"}`。Core 本地生成 PNG，图中仅包含 `bafang:login:v1:<ticketId>`。本地生成图片无需微信凭据或二维码服务。打开 glance「我的 → 扫一扫登录网页」，扫描后选择确认或取消。取消后网页仍等待确认，票据可自然过期。无相机时可用网页邮箱登录，再通过账号关联将网页登录方式和小程序账号关联。
+- 票据创建后，轮询和确认只依赖 Core 中的票据和会话。未配置官方小程序码时，对不存在的票据沿用 503 `wechat_not_configured`。
+- 申请时下发 `__Host-bafang_qr` 临时 Cookie（httpOnly、Secure、SameSite=Lax、Path=/，在票据到期后继续保留 5 分钟，供网页读取已过期状态，不能延长票据有效期）。浏览器轮询必须保留并携带它；每次新申请会替换浏览器的临时 Cookie，旧票据需重新申请。Cookie 缺失或错误时返回 403 `qr_browser_invalid`。启用官方码时，轮询不存在的票据也返回 403。本地联调使用 HTTPS/受信 localhost。
+- glance 以自己的有效小程序会话 `Authorization: Bearer <token>` 调用 `POST /v1/auth/wechat/qr/{ticketId}/confirm`，成功返回 `{ status: "confirmed" }`。未登录、失效会话或仅携带 Cookie 返回 401 `unauthorized`，网页 Bearer 会话返回 403 `qr_miniprogram_required`。已有票据过期、已确认或已消费时分别返回 `qr_ticket_expired` (400)、`qr_ticket_confirmed` (409)、`qr_ticket_used` (409)。启用官方码时，确认不存在的票据返回 `qr_ticket_invalid` (404)。确认者决定网页会话的用户归属，并发确认仅一个成功。
 - 网页 `GET /v1/auth/wechat/qr/{ticketId}` 轮询：`pending` 待确认；`expired` 已过期；`consumed` 已领取；确认后的第一次有效轮询返回 `{ status: "confirmed", user: { id }, session: { device: "web", expiresAt }, token: null }`，同时设置与邮箱/GitHub 相同的 30 天 `bafang_session` Cookie。票据消费与会话创建在同一事务内，跨实例并发轮询仅一个获取会话。已交付的响应丢失时需重新申请，不能重放领取。glance 会话和网页会话独立，任意一端退出不影响另一端。
 - 到期后不能确认或领取，已确认未领取也会到期。过期记录保留 24 小时供错误识别，在后续申请时清理；清理后视为不存在。接口均返回 `Cache-Control: no-store` 与 `Referrer-Policy: no-referrer`。申请按 IP 每分钟 5 次，轮询按 IP 每分钟 120 次且按票据每分钟 60 次，确认按 IP 每分钟 10 次；成功/失败均计数，沿用进程内限流。
-- `WeChatQrCode` 为可注入适配器（`createApp({ wechatQr })`）。真实实现使用固定 HTTPS `/cgi-bin/token` 获取 `access_token` 并在内存缓存，过期前 10%（最多 60 秒）刷新，并发请求共用获取中的凭据；调用 `/wxa/getwxacodeunlimit` 传入 `scene`。每次请求 5 秒超时、禁止重定向、不自动重试；只接受 PNG/JPEG 图片字节，微信 JSON 错误/异常统一为 502 `wechat_unavailable`，不写票据或会话，不透传凭据或上游细节。测试用假 HTTP 出口验证协议，不访问真实微信。
+- `WeChatQrCode` 为可注入适配器（`createApp({ wechatQr })`）。真实实现使用固定 HTTPS `/cgi-bin/token` 获取 `access_token` 并在内存缓存，过期前 10%（最多 60 秒）刷新，并发请求共用获取中的凭据；调用 `/wxa/getwxacodeunlimit` 传入 `scene` 与 `env_version`。每次请求 5 秒超时，禁止重定向和自动重试。微信 JSON 错误或异常返回 502 `wechat_unavailable`，调用方可提示稍后重试，或提供普通二维码选项。该次失败不写入票据或会话。测试用录制的 HTTP 响应验证协议。

@@ -3,13 +3,22 @@ import type { Db } from '../db';
 import { channels, positions, switches, trades, users } from '../db/schema';
 import { shanghaiDate, shanghaiMinutesOfDay, type Clock } from '../clock';
 import type { FundService } from '../market/funds';
+import { currentLedgerActor } from '../platform/actor';
 import type { TradingCalendar } from '../trading-calendar';
 import { fixedFromDb, formatFixed, parseFixed, subtract } from '../fixed-point';
 import { PositionError } from './service';
 
 type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0];
 type TradeRow = typeof trades.$inferSelect;
-export type TradeView = Omit<TradeRow, 'createdAt'>;
+export type TradeView = Omit<TradeRow, 'createdAt' | 'sourceKind' | 'sourceId' | 'sourceName'> & {
+  provenance: { kind: TradeRow['sourceKind']; id: string | null; name: string | null };
+};
+
+/** 调用方已持有用户行锁，并已在事务外取得基金确认规则。 */
+interface PreparedTrade {
+  transaction: Transaction;
+  tPlusN: number;
+}
 
 interface TradeTiming {
   feeRate: string;
@@ -36,6 +45,16 @@ export interface SwitchView {
   items: TradeView[];
 }
 
+function tradeSource() {
+  const actor = currentLedgerActor();
+  return {
+    source: actor?.name ?? 'web',
+    sourceKind: actor?.kind ?? 'legacy',
+    sourceId: actor?.id ?? null,
+    sourceName: actor?.name ?? null,
+  } satisfies Pick<TradeRow, 'source' | 'sourceKind' | 'sourceId' | 'sourceName'>;
+}
+
 function tradeView(row: TradeRow): TradeView {
   return {
     id: row.id,
@@ -53,6 +72,7 @@ function tradeView(row: TradeRow): TradeView {
     confirmedShares: row.confirmedShares,
     switchId: row.switchId,
     source: row.source,
+    provenance: { kind: row.sourceKind, id: row.sourceId, name: row.sourceName },
   };
 }
 
@@ -85,7 +105,7 @@ function tradeDates(
 }
 
 export function createTradeService(deps: {
-  db: Db;
+  db: Db | Transaction;
   funds: FundService;
   clock: Clock;
   calendar: TradingCalendar;
@@ -161,7 +181,12 @@ export function createTradeService(deps: {
   }
 
   return {
-    async create(userId: string, positionId: string, input: TradeInput): Promise<TradeView> {
+    async create(
+      userId: string,
+      positionId: string,
+      input: TradeInput,
+      prepared?: PreparedTrade,
+    ): Promise<TradeView> {
       const quantity = parseFixed(
         input.type === 'buy' ? input.amount : input.shares,
         input.type === 'buy' ? 2 : 4,
@@ -169,23 +194,15 @@ export function createTradeService(deps: {
       if (!quantity || quantity.value <= 0n)
         throw new PositionError('validation_error', '交易金额或份额必须大于 0', 400);
       const now = deps.clock.now();
-      const position = await ownedPosition(deps.db, userId, positionId);
-      // 网络请求在事务外；获取基金详情中已存在的 T+N 规则（普通基金缺省 T+1）。
-      const fund = await deps.funds.get(position.fundCode);
-      if (!fund) throw new PositionError('fund_not_found', '基金不存在', 404);
-      return mutate(userId, async (tx) => {
+      const source = tradeSource();
+      const insert = async (tx: Transaction, tPlusN: number) => {
         const current = await ownedPosition(tx, userId, positionId);
         if (input.type === 'sell') {
           await requireAvailableShares(tx, current, quantity.value);
         }
         const submittedDate = input.submittedDate ?? shanghaiDate(now);
         const beforeCutoff = input.beforeCutoff ?? shanghaiMinutesOfDay(now) < 15 * 60;
-        const dates = tradeDates(
-          submittedDate,
-          beforeCutoff,
-          fund.settlement.tPlusN,
-          deps.calendar,
-        );
+        const dates = tradeDates(submittedDate, beforeCutoff, tPlusN, deps.calendar);
         const [created] = await tx
           .insert(trades)
           .values({
@@ -198,11 +215,17 @@ export function createTradeService(deps: {
             submittedDate,
             beforeCutoff,
             ...dates,
-            source: 'web',
+            ...source,
           })
           .returning();
         return tradeView(created!);
-      });
+      };
+      if (prepared) return insert(prepared.transaction, prepared.tPlusN);
+
+      const position = await ownedPosition(deps.db, userId, positionId);
+      const fund = await deps.funds.get(position.fundCode);
+      if (!fund) throw new PositionError('fund_not_found', '基金不存在', 404);
+      return mutate(userId, (tx) => insert(tx, fund.settlement.tPlusN));
     },
 
     async createSwitch(
@@ -214,6 +237,7 @@ export function createTradeService(deps: {
       if (!quantity || quantity.value <= 0n)
         throw new PositionError('validation_error', '调仓份额必须大于 0', 400);
       const now = deps.clock.now();
+      const source = tradeSource();
       const position = await ownedPosition(deps.db, userId, positionId);
       const [channel] = await deps.db
         .select({ id: channels.id })
@@ -262,7 +286,7 @@ export function createTradeService(deps: {
           .insert(switches)
           .values({ sourcePositionId: positionId, targetFundCode: input.targetFundCode })
           .returning();
-        const common = { switchId: transfer!.id, submittedDate, beforeCutoff, source: 'web' };
+        const common = { switchId: transfer!.id, submittedDate, beforeCutoff, ...source };
         const rows = await tx
           .insert(trades)
           .values([
@@ -311,13 +335,18 @@ export function createTradeService(deps: {
       });
     },
 
-    async list(userId: string, positionId: string): Promise<TradeView[]> {
+    async list(
+      userId: string,
+      positionId: string,
+      page?: { limit: number; offset: number },
+    ): Promise<TradeView[]> {
       await ownedPosition(deps.db, userId, positionId);
-      const rows = await deps.db
+      const query = deps.db
         .select()
         .from(trades)
         .where(eq(trades.positionId, positionId))
         .orderBy(asc(trades.createdAt), asc(trades.id));
+      const rows = await (page ? query.limit(page.limit).offset(page.offset) : query);
       return rows.map(tradeView);
     },
 

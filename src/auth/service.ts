@@ -4,6 +4,9 @@ import { shanghaiDate, type Clock } from '../clock';
 import type { Db } from '../db';
 import { BIND_CODE_POLICY } from '../config';
 import {
+  accessTokens,
+  importBatches,
+  recurringPlans,
   bindCodes,
   bindCodeFailures,
   channels,
@@ -119,6 +122,8 @@ export type UserPositionsChecker = (tx: Transaction, userId: string) => Promise<
 export const userHasPositions: UserPositionsChecker = queryUserHasPositions;
 
 const userProfileColumns = { id: users.id, nickname: users.nickname, promptedAt: users.promptedAt };
+// Login is also used to seed users on older schemas in the incremental migration tests.
+const storedDeleteAfter = sql<string | null>`to_jsonb(${users})->>'delete_after'`;
 
 function userProfile(
   row: Pick<typeof users.$inferSelect, keyof typeof userProfileColumns>,
@@ -180,23 +185,33 @@ export function createAuthService(deps: {
   ): Promise<{ userId: string }> {
     await lockIdentity(tx, type, externalId);
     // 身份锁内重新读取归属；持有者被并发转移删除（同一空用户的另一身份被关联走）时重读。
+    let observedDeletion = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const [method] = await tx
-        .select({ userId: loginMethods.userId })
+        .select({ userId: loginMethods.userId, deleteAfter: storedDeleteAfter })
         .from(loginMethods)
+        .innerJoin(users, eq(users.id, loginMethods.userId))
         .where(and(eq(loginMethods.type, type), eq(loginMethods.externalId, externalId)))
         .limit(1);
       if (!method) break;
+      observedDeletion ||= method.deleteAfter !== null;
       const [owner] = await tx
-        .select({ id: users.id })
+        .select({ id: users.id, deleteAfter: storedDeleteAfter })
         .from(users)
         .where(eq(users.id, method.userId))
-        .for('share');
+        .for('update');
       if (owner) {
+        if (owner.deleteAfter) {
+          if (new Date(owner.deleteAfter) <= clock.now()) {
+            throw new AuthError('unauthorized', '用户删除冷静期已结束', 401);
+          }
+          await tx.update(users).set({ deleteAfter: null }).where(eq(users.id, owner.id));
+        }
         await tx.insert(sessions).values({ userId: owner.id, tokenHash, device, expiresAt });
         return { userId: owner.id };
       }
     }
+    if (observedDeletion) throw new AuthError('unauthorized', '用户已删除，请重新登录', 401);
     // 依赖数据库默认值，迁移测试可用同一登录路径创建升级前的用户。
     const {
       rows: [created],
@@ -212,15 +227,15 @@ export function createAuthService(deps: {
     return { userId: created.id };
   }
 
-  /** 按 id 升序锁定用户行，返回仍存在的用户 id。 */
-  async function lockUsers(tx: Transaction, userIds: string[]): Promise<Set<string>> {
+  /** 按 id 升序锁定用户行，返回仍存在的用户及其删除期限。 */
+  async function lockUsers(tx: Transaction, userIds: string[]) {
     const rows = await tx
-      .select({ id: users.id })
+      .select({ id: users.id, deleteAfter: storedDeleteAfter })
       .from(users)
       .where(inArray(users.id, [...new Set(userIds)]))
       .orderBy(asc(users.id))
       .for('update');
-    return new Set(rows.map((row) => row.id));
+    return new Map(rows.map((row) => [row.id, row.deleteAfter]));
   }
 
   async function associateInTransaction(
@@ -237,7 +252,7 @@ export function createAuthService(deps: {
       .where(and(eq(loginMethods.type, type), eq(loginMethods.externalId, externalId)))
       .limit(1);
     const locked = await lockUsers(tx, found ? [currentUserId, found.userId] : [currentUserId]);
-    if (!locked.has(currentUserId)) {
+    if (!locked.has(currentUserId) || locked.get(currentUserId)) {
       // 当前用户已被并发转移删除，其会话随之失效。
       throw new AuthError('unauthorized', '关联登录方式需要当前会话仍然有效', 401);
     }
@@ -276,15 +291,34 @@ export function createAuthService(deps: {
     if (target.userId === currentUserId) {
       return { userId: currentUserId, type, externalId };
     }
-    if (!locked.has(target.userId) || (await hasPositions(tx, target.userId))) {
-      throw new AuthError('login_method_conflict', '该登录方式已属于有持仓的其他用户', 409);
+    // A scheduled purchase can exist before the first position. Import receipts and
+    // personal tokens are also account-bound and cannot move with a login method.
+    const [activity] = await tx
+      .select({
+        retained: sql<boolean>`EXISTS (SELECT 1 FROM ${recurringPlans} WHERE ${recurringPlans.userId} = ${target.userId})
+        OR EXISTS (SELECT 1 FROM ${accessTokens} WHERE ${accessTokens.userId} = ${target.userId})
+        OR EXISTS (SELECT 1 FROM ${importBatches} WHERE ${importBatches.userId} = ${target.userId})`,
+      })
+      .from(users)
+      .where(eq(users.id, target.userId));
+    if (
+      !locked.has(target.userId) ||
+      locked.get(target.userId) ||
+      activity?.retained ||
+      (await hasPositions(tx, target.userId))
+    ) {
+      throw new AuthError('login_method_conflict', '该登录方式已属于有账户记录的其他用户', 409);
     }
-    // 用户锁阻止并发自选写入；重复基金保留当前用户原有记录。
+    // 用户锁阻止并发自选写入；重复资产保留当前用户的顺序和已有锚点。
     await tx.execute(sql`
-      INSERT INTO ${watchlistItems} (user_id, fund_code, created_at)
-      SELECT ${currentUserId}, fund_code, created_at FROM ${watchlistItems}
+      INSERT INTO ${watchlistItems} (user_id, fund_code, asset_kind, anchor_price, anchor_at, created_at)
+      SELECT ${currentUserId}, fund_code, asset_kind, anchor_price, anchor_at, created_at
+      FROM ${watchlistItems}
       WHERE user_id = ${target.userId}
-      ON CONFLICT (user_id, fund_code) DO NOTHING
+      ON CONFLICT (user_id, fund_code) DO UPDATE
+      SET anchor_price = EXCLUDED.anchor_price, anchor_at = EXCLUDED.anchor_at
+      WHERE ${watchlistItems.anchorPrice} IS NULL AND ${watchlistItems.anchorAt} IS NULL
+        AND EXCLUDED.anchor_price IS NOT NULL AND EXCLUDED.anchor_at IS NOT NULL
     `);
     if (target.promptedAt !== null) {
       await tx
@@ -546,7 +580,7 @@ export function createAuthService(deps: {
             .from(bindCodes)
             .where(or(eq(bindCodes.codeHash, codeHash), lt(bindCodes.createdAt, retentionCutoff)));
           const locked = await lockUsers(tx, [userId, ...previousOwners.map((row) => row.userId)]);
-          if (!locked.has(userId))
+          if (!locked.has(userId) || locked.get(userId))
             throw new AuthError('unauthorized', '生成绑定码需要当前用户仍然存在', 401);
           // 包括当前用户自己的有效码；作废旧码前先排除同值重发。
           const [collision] = await tx
@@ -716,7 +750,10 @@ export function createAuthService(deps: {
           await lockIdentity(tx, type, candidate.externalId);
           locked = candidate.externalId;
         }
-        await lockUsers(tx, [userId]);
+        const owner = await lockUsers(tx, [userId]);
+        if (!owner.has(userId) || owner.get(userId)) {
+          throw new AuthError('unauthorized', '未登录或会话已失效', 401);
+        }
         const methods = await tx
           .select({ id: loginMethods.id })
           .from(loginMethods)

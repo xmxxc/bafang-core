@@ -118,6 +118,7 @@
                   "upstream_unavailable",
                   "rate_limited",
                   "unauthorized",
+                  "account_deletion_pending",
                   "wechat_not_configured",
                   "wechat_code_invalid",
                   "wechat_unavailable",
@@ -836,6 +837,1310 @@
           "fallback"
         ]
       },
+      "StudioImportReport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "number",
+            "enum": [
+              1
+            ]
+          },
+          "batchId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "sourceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "previewed",
+              "committed"
+            ]
+          },
+          "accepted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "channels",
+                    "positions",
+                    "trades",
+                    "watchlist",
+                    "recurringPlans"
+                  ]
+                },
+                "externalId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "^[A-Za-z0-9._:-]+$"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "create",
+                    "link",
+                    "alreadyImported"
+                  ]
+                },
+                "targetId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "externalId",
+                "action"
+              ]
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "channels",
+                    "positions",
+                    "trades",
+                    "watchlist",
+                    "recurringPlans"
+                  ]
+                },
+                "externalId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "^[A-Za-z0-9._:-]+$"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "targetId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "externalId",
+                "code",
+                "reason"
+              ]
+            }
+          },
+          "unsupported": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "channels",
+                    "positions",
+                    "trades",
+                    "watchlist",
+                    "recurringPlans"
+                  ]
+                },
+                "externalId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "^[A-Za-z0-9._:-]+$"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "targetId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "externalId",
+                "code",
+                "reason"
+              ]
+            }
+          },
+          "committedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "version",
+          "batchId",
+          "sourceId",
+          "digest",
+          "status",
+          "accepted",
+          "conflicts",
+          "unsupported",
+          "committedAt"
+        ]
+      },
+      "StudioImportEnvelope": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "number",
+            "enum": [
+              1
+            ]
+          },
+          "sourceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "batchId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "records": {
+            "type": "object",
+            "properties": {
+              "channels": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "existingChannelId": {
+                          "type": "string",
+                          "format": "uuid"
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "name"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "unsupportedReason": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "unsupportedReason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "maxItems": 100
+              },
+              "positions": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "channelExternalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "fundCode": {
+                          "type": "string",
+                          "pattern": "^\\d{6}$"
+                        },
+                        "shares": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,4})?$"
+                        },
+                        "totalCost": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,2})?$"
+                        },
+                        "snapshotDate": {
+                          "type": "string",
+                          "format": "date"
+                        },
+                        "realizedGain": {
+                          "type": "string",
+                          "pattern": "^-?\\d{1,18}(?:\\.\\d{1,2})?$"
+                        },
+                        "realizedGainCost": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,2})?$"
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "channelExternalId",
+                        "fundCode",
+                        "shares",
+                        "totalCost",
+                        "snapshotDate"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "unsupportedReason": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "unsupportedReason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "maxItems": 100
+              },
+              "trades": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "positionExternalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "buy",
+                            "sell",
+                            "transferOut",
+                            "transferIn"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "confirmed"
+                          ]
+                        },
+                        "submittedDate": {
+                          "type": "string",
+                          "format": "date"
+                        },
+                        "beforeCutoff": {
+                          "type": "boolean"
+                        },
+                        "applicationDate": {
+                          "type": "string",
+                          "format": "date"
+                        },
+                        "settlementDate": {
+                          "type": "string",
+                          "format": "date"
+                        },
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,2})?$"
+                        },
+                        "shares": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,4})?$"
+                        },
+                        "feeRate": {
+                          "type": "string",
+                          "pattern": "^\\d{1,1}(?:\\.\\d{1,6})?$"
+                        },
+                        "confirmedNav": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,4})?$"
+                        },
+                        "confirmedShares": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,4})?$"
+                        },
+                        "includedInSnapshot": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "positionExternalId",
+                        "kind",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "unsupportedReason": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "unsupportedReason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "maxItems": 100
+              },
+              "watchlist": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "fund",
+                            "index"
+                          ]
+                        },
+                        "code": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40,
+                          "pattern": "^[A-Za-z0-9._-]+$"
+                        },
+                        "anchorPrice": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,4})?$"
+                        },
+                        "anchorDate": {
+                          "type": "string",
+                          "format": "date"
+                        },
+                        "anchorAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "platform": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "kind",
+                        "code"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "unsupportedReason": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "unsupportedReason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "maxItems": 100
+              },
+              "recurringPlans": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "channelExternalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "fundCode": {
+                          "type": "string",
+                          "pattern": "^\\d{6}$"
+                        },
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^\\d{1,18}(?:\\.\\d{1,2})?$"
+                        },
+                        "frequency": {
+                          "type": "string",
+                          "enum": [
+                            "daily",
+                            "weekly",
+                            "monthly"
+                          ]
+                        },
+                        "frequencyDay": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 31
+                        },
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "startDate": {
+                          "type": "string",
+                          "format": "date"
+                        },
+                        "feeRate": {
+                          "type": "string",
+                          "pattern": "^\\d{1,1}(?:\\.\\d{1,6})?$"
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "fundCode",
+                        "amount",
+                        "frequency",
+                        "active",
+                        "startDate",
+                        "feeRate"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "externalId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9._:-]+$"
+                        },
+                        "unsupportedReason": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        }
+                      },
+                      "required": [
+                        "externalId",
+                        "unsupportedReason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "maxItems": 100
+              }
+            },
+            "required": [
+              "channels",
+              "positions",
+              "trades",
+              "watchlist",
+              "recurringPlans"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "version",
+          "sourceId",
+          "batchId",
+          "records"
+        ],
+        "additionalProperties": false
+      },
+      "StudioImportCommit": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/StudioImportEnvelope"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "digest"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "StudioAccountExportV1": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "number",
+            "enum": [
+              1
+            ]
+          },
+          "exportedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "nickname": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "id",
+              "nickname",
+              "createdAt"
+            ]
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "sortOrder": {
+                  "type": "integer"
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "sortOrder",
+                "createdAt"
+              ]
+            }
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "channelId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "fundCode": {
+                  "type": "string"
+                },
+                "shares": {
+                  "type": "string"
+                },
+                "totalCost": {
+                  "type": "string"
+                },
+                "realizedGain": {
+                  "type": "string"
+                },
+                "realizedGainCost": {
+                  "type": "string"
+                },
+                "snapshotDate": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id",
+                "channelId",
+                "fundCode",
+                "shares",
+                "totalCost",
+                "realizedGain",
+                "realizedGainCost",
+                "snapshotDate",
+                "createdAt",
+                "updatedAt"
+              ]
+            }
+          },
+          "trades": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StudioExportTradeV1"
+            }
+          },
+          "switches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "sourcePositionId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "targetFundCode": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "sourcePositionId",
+                "targetFundCode"
+              ]
+            }
+          },
+          "watchlist": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "fund",
+                    "index"
+                  ]
+                },
+                "code": {
+                  "type": "string"
+                },
+                "anchorPrice": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "anchorAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "kind",
+                "code",
+                "anchorPrice",
+                "anchorAt",
+                "createdAt"
+              ]
+            }
+          },
+          "recurringPlans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StudioExportRecurringPlanV1"
+            }
+          },
+          "accessTokens": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "write"
+                  ]
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "lastUsedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "revokedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "scope",
+                "createdAt",
+                "lastUsedAt",
+                "revokedAt"
+              ]
+            }
+          }
+        },
+        "required": [
+          "version",
+          "exportedAt",
+          "user",
+          "channels",
+          "positions",
+          "trades",
+          "switches",
+          "watchlist",
+          "recurringPlans",
+          "accessTokens"
+        ]
+      },
+      "StudioExportTradeV1": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Trade"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "createdAt"
+            ]
+          }
+        ]
+      },
+      "TradeProvenance": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "legacy",
+              "web",
+              "miniprogram",
+              "recurring",
+              "mcp"
+            ]
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "定投计划或访问令牌的 id"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "交易提交时保存的来源名称"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "description": "由服务端在创建交易时记录的来源快照"
+      },
+      "Trade": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "positionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "持仓 id；目标尚无持仓的调仓转入为 null，目标建立时立即关联"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "buy",
+              "sell",
+              "switch_out",
+              "switch_in"
+            ],
+            "description": "加仓、减仓、调仓转出、调仓转入"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "confirmed"
+            ],
+            "description": "在途、已确认"
+          },
+          "submittedDate": {
+            "type": "string",
+            "description": "提交日 YYYY-MM-DD"
+          },
+          "beforeCutoff": {
+            "type": "boolean"
+          },
+          "applicationDate": {
+            "type": "string",
+            "description": "申请所属交易日 YYYY-MM-DD"
+          },
+          "settlementDate": {
+            "type": "string",
+            "description": "预计确认日 YYYY-MM-DD"
+          },
+          "amount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "金额，2 位小数；未有金额时为 null"
+          },
+          "shares": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "申请份额，4 位小数；按金额加仓时为 null"
+          },
+          "feeRate": {
+            "type": "string",
+            "description": "费率比值，6 位小数"
+          },
+          "confirmedNav": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "确认净值，4 位小数；在途为 null"
+          },
+          "confirmedShares": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "确认份额，4 位小数；在途为 null"
+          },
+          "switchId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "调仓关联 id；非调仓为 null"
+          },
+          "source": {
+            "type": "string",
+            "description": "兼容原有客户端的来源字符串"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/TradeProvenance"
+          }
+        },
+        "required": [
+          "id",
+          "positionId",
+          "type",
+          "status",
+          "submittedDate",
+          "beforeCutoff",
+          "applicationDate",
+          "settlementDate",
+          "amount",
+          "shares",
+          "feeRate",
+          "confirmedNav",
+          "confirmedShares",
+          "switchId",
+          "source",
+          "provenance"
+        ]
+      },
+      "StudioExportRecurringPlanV1": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channelId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "fundCode": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "frequency": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ]
+          },
+          "frequencyDay": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "feeRate": {
+            "type": "string"
+          },
+          "cursorDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "下一期名义日期，执行日按交易日历计算"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "channelId",
+          "fundCode",
+          "amount",
+          "frequency",
+          "frequencyDay",
+          "active",
+          "startDate",
+          "feeRate",
+          "cursorDate",
+          "createdAt"
+        ]
+      },
+      "RecurringPlan": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channelId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "fundCode": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "frequency": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ]
+          },
+          "frequencyDay": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "feeRate": {
+            "type": "string"
+          },
+          "nextRunDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        },
+        "required": [
+          "id",
+          "channelId",
+          "fundCode",
+          "amount",
+          "frequency",
+          "frequencyDay",
+          "active",
+          "startDate",
+          "feeRate",
+          "nextRunDate"
+        ]
+      },
+      "RecurringPlanCreate": {
+        "type": "object",
+        "properties": {
+          "channelId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "fundCode": {
+            "type": "string",
+            "pattern": "^\\d{6}$"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^\\d{1,16}(\\.\\d{1,2})?$",
+            "example": "100.00"
+          },
+          "frequency": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ]
+          },
+          "frequencyDay": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "description": "每日省略；每周为 ISO 星期 1–7；每月为 1–31，超过月末则取月末"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "新建时省略为 true"
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date",
+            "description": "新建时省略为上海当前日期"
+          },
+          "feeRate": {
+            "type": "string",
+            "pattern": "^(0(\\.\\d{1,6})?|1(\\.0{1,6})?)$",
+            "example": "0.0015",
+            "description": "0–1 的费率比值，最多 6 位小数；新建时省略为 0"
+          }
+        },
+        "required": [
+          "channelId",
+          "fundCode",
+          "amount",
+          "frequency"
+        ],
+        "additionalProperties": false
+      },
+      "RecurringPlanUpdate": {
+        "type": "object",
+        "properties": {
+          "channelId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "fundCode": {
+            "type": "string",
+            "pattern": "^\\d{6}$"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^\\d{1,16}(\\.\\d{1,2})?$",
+            "example": "100.00"
+          },
+          "frequency": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ]
+          },
+          "frequencyDay": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 31,
+            "description": "每日省略；每周为 ISO 星期 1–7；每月为 1–31，超过月末则取月末"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "新建时省略为 true"
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date",
+            "description": "新建时省略为上海当前日期"
+          },
+          "feeRate": {
+            "type": "string",
+            "pattern": "^(0(\\.\\d{1,6})?|1(\\.0{1,6})?)$",
+            "example": "0.0015",
+            "description": "0–1 的费率比值，最多 6 位小数；新建时省略为 0"
+          }
+        },
+        "additionalProperties": false
+      },
       "Overview": {
         "type": "object",
         "properties": {
@@ -1294,6 +2599,100 @@
           "holdingGainRate"
         ]
       },
+      "WatchlistItem": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fund",
+              "index"
+            ]
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{6}$",
+                "example": "000001",
+                "description": "6 位基金代码"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "000001.SH",
+                  "399001.SZ",
+                  "399006.SZ",
+                  "HSI.HK"
+                ],
+                "description": "指数代码：000001.SH 上证指数、399001.SZ 深证成指、399006.SZ 创业板指、HSI.HK 恒生指数"
+              }
+            ]
+          },
+          "anchorPrice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d+\\.(?:\\d{2}|\\d{4})$"
+          },
+          "anchorAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来源日期（基金净值）或行情时刻（指数），缺失时为 null"
+          },
+          "currentPrice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d+\\.(?:\\d{2}|\\d{4})$"
+          },
+          "quoteAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来源日期（基金净值）或行情时刻（指数），缺失时为 null"
+          },
+          "changeSinceAnchorPercent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?\\d+\\.\\d{2}$"
+          }
+        },
+        "required": [
+          "kind",
+          "code",
+          "anchorPrice",
+          "anchorAt",
+          "currentPrice",
+          "quoteAt",
+          "changeSinceAnchorPercent"
+        ]
+      },
       "ChannelList": {
         "type": "object",
         "properties": {
@@ -1483,117 +2882,6 @@
           "sourcePositionId",
           "targetFundCode",
           "items"
-        ]
-      },
-      "Trade": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "positionId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid",
-            "description": "持仓 id；目标尚无持仓的调仓转入为 null，目标建立时立即关联"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "buy",
-              "sell",
-              "switch_out",
-              "switch_in"
-            ],
-            "description": "加仓、减仓、调仓转出、调仓转入"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "confirmed"
-            ],
-            "description": "在途、已确认"
-          },
-          "submittedDate": {
-            "type": "string",
-            "description": "提交日 YYYY-MM-DD"
-          },
-          "beforeCutoff": {
-            "type": "boolean"
-          },
-          "applicationDate": {
-            "type": "string",
-            "description": "申请所属交易日 YYYY-MM-DD"
-          },
-          "settlementDate": {
-            "type": "string",
-            "description": "预计确认日 YYYY-MM-DD"
-          },
-          "amount": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "金额，2 位小数；未有金额时为 null"
-          },
-          "shares": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "申请份额，4 位小数；按金额加仓时为 null"
-          },
-          "feeRate": {
-            "type": "string",
-            "description": "费率比值，6 位小数"
-          },
-          "confirmedNav": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "确认净值，4 位小数；在途为 null"
-          },
-          "confirmedShares": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "确认份额，4 位小数；在途为 null"
-          },
-          "switchId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid",
-            "description": "调仓关联 id；非调仓为 null"
-          },
-          "source": {
-            "type": "string",
-            "description": "来源；P1 为 web，后续可保存访问令牌名"
-          }
-        },
-        "required": [
-          "id",
-          "positionId",
-          "type",
-          "status",
-          "submittedDate",
-          "beforeCutoff",
-          "applicationDate",
-          "settlementDate",
-          "amount",
-          "shares",
-          "feeRate",
-          "confirmedNav",
-          "confirmedShares",
-          "switchId",
-          "source"
         ]
       },
       "SwitchCreate": {
@@ -2832,6 +4120,1216 @@
         }
       }
     },
+    "/v1/me/imports/preview": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "预览 Studio 本地数据导入",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudioImportEnvelope"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "导入报告",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioImportReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求格式或大小不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "没有该批次的预览",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "批次内容与预览不一致或预览需要刷新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/imports/commit": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "提交已预览的 Studio 导入批次",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudioImportCommit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "导入报告",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioImportReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求格式或大小不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "没有该批次的预览",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "批次内容与预览不一致或预览需要刷新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/imports/{batchId}": {
+      "get": {
+        "tags": [
+          "imports"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "读取网页会话所属用户的导入报告",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "pattern": "^[A-Za-z0-9._-]+$"
+            },
+            "required": true,
+            "name": "batchId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "导入报告",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioImportReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求格式或大小不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "没有该批次的预览",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "批次内容与预览不一致或预览需要刷新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/export": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "导出自己的数据",
+        "responses": {
+          "200": {
+            "description": "版本化用户数据",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioAccountExportV1"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页 Cookie 会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/deletion": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "查询用户删除状态",
+        "responses": {
+          "200": {
+            "description": "删除状态和到期时间",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "pending": {
+                      "type": "boolean"
+                    },
+                    "deleteAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "pending",
+                    "deleteAt"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页 Cookie 会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "申请删除用户",
+        "description": "撤销所有会话和访问令牌。七天内重新登录可取消；到期后清理用户数据。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  }
+                },
+                "required": [
+                  "confirm"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "已进入七天冷静期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleteAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "deleteAt"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "需要明确确认删除",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页 Cookie 会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/access-tokens": {
+      "get": {
+        "tags": [
+          "access-tokens"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "查看自己的访问令牌",
+        "responses": {
+          "200": {
+            "description": "访问令牌的元数据，含已撤销的令牌",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "scope": {
+                            "type": "string",
+                            "enum": [
+                              "read",
+                              "write"
+                            ]
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "lastUsedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "revokedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "scope",
+                          "createdAt",
+                          "lastUsedAt",
+                          "revokedAt"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页 Cookie 会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "access-tokens"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "签发访问令牌",
+        "description": "默认只读。仅在签发成功时返回一次令牌明文。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "write"
+                    ],
+                    "default": "read"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "令牌及元数据",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    },
+                    "item": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "scope": {
+                          "type": "string",
+                          "enum": [
+                            "read",
+                            "write"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "lastUsedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "revokedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "scope",
+                        "createdAt",
+                        "lastUsedAt",
+                        "revokedAt"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "item"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求格式不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页 Cookie 会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "用户已申请删除",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/access-tokens/{id}": {
+      "delete": {
+        "tags": [
+          "access-tokens"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "撤销自己的访问令牌",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "已撤销，重复操作仍返回成功"
+          },
+          "400": {
+            "description": "令牌 ID 格式不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页 Cookie 会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "未找到访问令牌",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/recurring-plans": {
+      "get": {
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "tags": [
+          "recurring-plans"
+        ],
+        "summary": "查看自己的定投计划",
+        "responses": {
+          "200": {
+            "description": "计划列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RecurringPlan"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "会话无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "tags": [
+          "recurring-plans"
+        ],
+        "summary": "新建定投计划",
+        "description": "按上海日历生成在途买入记录。当天以前的计划周期不补录。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecurringPlanCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已创建",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecurringPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数或计划频率不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "会话无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "计划、渠道或基金不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "基金规则上游不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/recurring-plans/{id}": {
+      "put": {
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "tags": [
+          "recurring-plans"
+        ],
+        "summary": "更新、暂停或恢复定投计划",
+        "description": "只更新提供的字段。修改或恢复从上海当日及开始日期中较晚的一天计算新周期；已执行周期不会重复生成。改为每周或每月时需要提供对应日期，改为每日时自动清空日期。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecurringPlanUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecurringPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数或计划频率不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "会话无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "计划、渠道或基金不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "基金规则上游不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "tags": [
+          "recurring-plans"
+        ],
+        "summary": "删除自己的定投计划",
+        "description": "保留此前生成的交易与交易来源。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "已删除"
+          },
+          "400": {
+            "description": "参数或计划频率不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "会话无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "计划不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/overview": {
       "get": {
         "tags": [
@@ -3134,6 +5632,375 @@
           },
           "401": {
             "description": "未登录或会话已失效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/watchlist-items": {
+      "get": {
+        "tags": [
+          "watchlist"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "summary": "查看自己的自选基金和指数",
+        "description": "按加入时间、代码升序排列。行情不可用时，当前价、行情时刻与涨跌幅为 null。",
+        "responses": {
+          "200": {
+            "description": "自选列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/WatchlistItem"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "资产类型或代码不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或会话已失效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/watchlist-items/{kind}/{code}": {
+      "put": {
+        "tags": [
+          "watchlist"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "summary": "加入自选基金或指数",
+        "description": "首次加入时按可靠行情锚定。行情不可用时锚点为空，重复加入保留锚点和原顺序。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fund",
+                "index"
+              ]
+            },
+            "required": true,
+            "name": "kind",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "六位基金代码或大盘指数代码，须与 kind 对应"
+            },
+            "required": true,
+            "description": "六位基金代码或大盘指数代码，须与 kind 对应",
+            "name": "code",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "自选项",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchlistItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "资产类型或代码不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或会话已失效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "watchlist"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "summary": "移除自选项",
+        "description": "幂等移除，未加入时也成功。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fund",
+                "index"
+              ]
+            },
+            "required": true,
+            "name": "kind",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "六位基金代码或大盘指数代码，须与 kind 对应"
+            },
+            "required": true,
+            "description": "六位基金代码或大盘指数代码，须与 kind 对应",
+            "name": "code",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "已移除"
+          },
+          "400": {
+            "description": "资产类型或代码不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或会话已失效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/watchlist-items/{kind}/{code}/reanchor": {
+      "post": {
+        "tags": [
+          "watchlist"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "SessionBearer": []
+          }
+        ],
+        "summary": "重新锚定自选项",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fund",
+                "index"
+              ]
+            },
+            "required": true,
+            "name": "kind",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "六位基金代码或大盘指数代码，须与 kind 对应"
+            },
+            "required": true,
+            "description": "六位基金代码或大盘指数代码，须与 kind 对应",
+            "name": "code",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "自选项",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchlistItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "资产类型或代码不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或会话已失效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "自选项不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "没有可靠行情，原锚点保持不变",
             "content": {
               "application/json": {
                 "schema": {
@@ -5336,7 +8203,26 @@
           "auth"
         ],
         "summary": "申请扫码登录票据",
-        "description": "匿名申请，返回带票据 scene 的小程序码图片（base64）。默认有效 5 分钟，临时 __Host-bafang_qr Cookie 绑定发起浏览器，在票据到期后额外保留 5 分钟供读取过期状态。IP 每分钟最多 5 次。",
+        "description": "匿名申请，默认生成带票据 scene 的官方小程序码。选择 manual 生成普通 PNG 二维码，由小程序内「我的 → 扫一扫登录网页」识别。票据默认有效 5 分钟，临时 __Host-bafang_qr Cookie 绑定发起浏览器，在票据到期后额外保留 5 分钟供读取过期状态。IP 每分钟最多 5 次。",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "manual"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "票据已生成",
@@ -5378,6 +8264,16 @@
                     "expiresAt",
                     "image"
                   ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "validation_error：二维码模式请求不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

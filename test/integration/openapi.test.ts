@@ -62,6 +62,7 @@ describe('GET /v1/openapi over in-process HTTP against a real PostgreSQL test da
       'upstream_unavailable',
       'rate_limited',
       'unauthorized',
+      'account_deletion_pending',
       'wechat_not_configured',
       'wechat_code_invalid',
       'wechat_unavailable',

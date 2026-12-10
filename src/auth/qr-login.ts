@@ -5,7 +5,7 @@ import type { Db } from '../db';
 import { qrLoginTickets, users, sessions } from '../db/schema';
 import { AuthError, SESSION_TTL_MS, type SessionInfo } from './service';
 import { generateSessionToken, sha256Hex } from './token';
-import type { WeChatQrCode } from './wechat-qr';
+import { generateManualQrCode, type WeChatQrCode } from './wechat-qr';
 
 export const QR_BROWSER_COOKIE = '__Host-bafang_qr';
 export const QR_TICKET_TTL_MS = 5 * 60 * 1000;
@@ -15,21 +15,17 @@ export const QR_BROWSER_GRACE_MS = 5 * 60 * 1000;
 export function createQrLoginService(deps: {
   db: Db;
   clock: Clock;
-  qr: WeChatQrCode;
+  qr?: WeChatQrCode;
   ttlMs: number;
 }) {
   const { db, clock, qr, ttlMs } = deps;
   return {
-    async start() {
+    async start(mode?: 'manual') {
       // 192 位随机值编码为 32 个可见字符，满足微信 scene 上限；库里仍只存哈希。
       const ticketId = randomBytes(24).toString('base64url');
       const browser = generateSessionToken();
-      let image: Awaited<ReturnType<WeChatQrCode['generate']>>;
-      try {
-        image = await qr.generate(ticketId);
-      } catch {
-        throw new AuthError('wechat_unavailable', '小程序码暂不可用，请稍后重试', 502);
-      }
+      const image =
+        mode === 'manual' ? await generateManualQrCode(ticketId) : await generateOfficial(ticketId);
       const now = clock.now();
       const expiresAt = new Date(now.getTime() + ttlMs);
       await db
@@ -39,6 +35,13 @@ export function createQrLoginService(deps: {
         .insert(qrLoginTickets)
         .values({ ticketHash: sha256Hex(ticketId), browserHash: sha256Hex(browser), expiresAt });
       return { ticketId, browser, expiresAt, image };
+    },
+    async hasTicket(ticketId: string) {
+      const [ticket] = await db
+        .select({ ticketHash: qrLoginTickets.ticketHash })
+        .from(qrLoginTickets)
+        .where(eq(qrLoginTickets.ticketHash, sha256Hex(ticketId)));
+      return ticket !== undefined;
     },
     async poll(ticketId: string, browser: string | undefined) {
       if (!browser) throw new AuthError('qr_browser_invalid', '请使用申请票据的浏览器', 403);
@@ -130,4 +133,13 @@ export function createQrLoginService(deps: {
       return { status: 'confirmed' as const };
     },
   };
+
+  async function generateOfficial(ticketId: string) {
+    if (!qr) throw new AuthError('wechat_not_configured', '微信登录未配置', 503);
+    try {
+      return await qr.generate(ticketId);
+    } catch {
+      throw new AuthError('wechat_unavailable', '小程序码暂不可用，请稍后重试', 502);
+    }
+  }
 }

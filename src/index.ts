@@ -8,21 +8,25 @@ import { createMailer } from './auth/mailer';
 import { createGitHubLogin } from './auth/github';
 import { createWeChatAccessToken } from './auth/wechat-access-token';
 import { createWeChatNicknameCheck } from './auth/wechat-nickname';
-import { HttpWeChatQrCode } from './auth/wechat-qr';
+import { createWeChatQrCode } from './auth/wechat-qr';
 import { createWeChatLogin } from './auth/wechat';
 import { startSettlementScheduler } from './positions/settlement';
+import { startRecurringPlanScheduler } from './platform/plans';
+import { startPatAuditCleanup } from './platform/tokens';
+import { startAccountDeletionScheduler } from './platform/account-lifecycle';
 
 const config = loadConfig();
 const wechatAccessToken = createWeChatAccessToken(config);
 const pool = createPool(toDbConfig(config));
+const database = createDb(pool);
 const tradingCalendar = await loadTradingCalendar(pool);
 const app = createApp({
   db: createHealthProbe(pool),
-  database: createDb(pool),
+  database,
   mailer: createMailer(config),
   github: createGitHubLogin(config),
   wechat: createWeChatLogin(config),
-  wechatQr: wechatAccessToken && new HttpWeChatQrCode(wechatAccessToken),
+  wechatQr: createWeChatQrCode(config, wechatAccessToken),
   wechatNickname: createWeChatNicknameCheck(wechatAccessToken),
   qrTicketTtlMs: config.WECHAT_QR_TTL_SECONDS * 1000,
   bindCodeSecret: config.BIND_CODE_SECRET,
@@ -45,4 +49,22 @@ const server = serve({ fetch: app.fetch, port: config.PORT }, (info) => {
   console.log(`bafang-core listening on http://localhost:${info.port}`);
 });
 
-installShutdownHandlers(server, stopSettlementScheduler, pool);
+const stopPatAuditCleanup = startPatAuditCleanup(database);
+const stopAccountDeletionScheduler = startAccountDeletionScheduler(database, {
+  now: () => new Date(),
+});
+const stopRecurringPlanScheduler = app.recurringPlans
+  ? startRecurringPlanScheduler(app.recurringPlans)
+  : () => undefined;
+installShutdownHandlers(
+  server,
+  async () => {
+    await Promise.all([
+      stopSettlementScheduler(),
+      stopPatAuditCleanup(),
+      stopAccountDeletionScheduler(),
+      stopRecurringPlanScheduler(),
+    ]);
+  },
+  pool,
+);
