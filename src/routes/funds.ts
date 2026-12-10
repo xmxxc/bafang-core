@@ -1,5 +1,6 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import { ErrorResponseSchema } from '../errors';
+import { QdiiMetadataSchema } from '../market/qdii-metadata';
 
 export const FundCodeSchema = z
   .string()
@@ -30,6 +31,9 @@ export const FundSearchResponseSchema = z
   .openapi('FundSearchResult');
 
 export const FundDetailSchema = FundSummarySchema.extend({
+  qdii: QdiiMetadataSchema.optional().describe(
+    'QDII 份额已核实的境外基准与币种，未知映射字段为 null',
+  ),
   settlement: z
     .object({
       tPlusN: z

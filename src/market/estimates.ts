@@ -7,11 +7,17 @@ import {
 } from './estimate-sources';
 import { formatNav } from './estimate-sources';
 import type { NavService } from './nav';
-import type { FundService } from './funds';
+import type { FundDetail, FundService } from './funds';
 import type { HoldingsService } from './holdings';
 import { DailyCache } from './daily-cache';
 import { marketStatus, type MarketStatus } from './status';
 import { UpstreamError, type UpstreamFetcher } from './upstream';
+import {
+  createQdiiEstimates,
+  type QdiiEstimateDetails,
+  type QdiiValuationProvider,
+} from './qdii-estimates';
+import { VERIFIED_QDII_CODE } from './qdii-metadata';
 import {
   createCalculatedEstimates,
   type Calculation,
@@ -38,7 +44,7 @@ export interface Estimate {
   time: string;
   source: EstimateSource;
   sourceName: string;
-  /** 一级来源（天天基金）没有给出估值，改用了后面的来源。 */
+  /** 一级来源不可用，或该份额采用独立的参考估值。 */
   fallback: boolean;
   referenceOnly: true;
   calculation?: Calculation;
@@ -53,7 +59,7 @@ export interface Estimate {
  */
 export type EstimateStatus = 'estimated' | 'unavailable' | 'pre_market' | 'holiday';
 
-export interface EstimateItem {
+export interface EstimateItem extends Partial<QdiiEstimateDetails> {
   code: string;
   status: EstimateStatus;
   estimate: Estimate | null;
@@ -78,6 +84,7 @@ export interface EstimateServiceDeps {
   nav: NavService;
   funds: FundService;
   holdings: HoldingsService;
+  qdiiValuationProvider?: QdiiValuationProvider;
 }
 
 interface CacheEntry {
@@ -89,7 +96,7 @@ interface CacheEntry {
 /**
  * 估值服务：天天基金 → 新浪 → 可信自算三级回退。
  *
- * - 盘前、休市不访问上游，直接返回对应状态。
+ * - 境内盘前和休市只核对基金类别，无需获取报价。
  * - 交易时段（含午休）每只基金的结果缓存 `TRADING_TTL_MS`。
  * - 收盘后拿到的收盘估值（估值时间不早于 15:00）缓存到下一个交易日开盘（按交易日历推算）；
  *   收盘后取不到估值、或只拿到 15:00 前的估值时仍按短缓存处理，之后再试。
@@ -101,7 +108,7 @@ interface CacheEntry {
  * 净值数据）。净值模块自己的缓存仍可用，所以此前已取到的净值在净值上游故障期间照常用于核对。
  * 基准日期还必须是适用日历的上一个交易日；中间交易日净值尚未公布时不提供估值。
  * 无日期来源须在近 1 月的估值日前净值中唯一匹配上一交易日，且历史必须包含再前一个交易日。
- * 日历年度覆盖未知、基准无法唯一核实、QDII 缺少境外市场日历映射时不提供估值。
+ * 日历年度覆盖未知或基准无法唯一核实时不提供估值。QDII 采用逐只基金的境外基准判定。
  * 缓存保留来源原始基准，命中也重新核对日期与唯一性，防止净值更新后沿用旧估值。
  *
  * 缓存先放在进程内，按基金代码作键、带到期时间，以后换成 Redis 时用同样的键与 TTL 即可。
@@ -109,27 +116,45 @@ interface CacheEntry {
 export function createEstimateService(deps: EstimateServiceDeps): EstimateService {
   const cache = new Map<string, CacheEntry>();
   const calculatedService = createCalculatedEstimates(deps);
-  const calendarKnown = new DailyCache<boolean>();
+  const qdiiEstimates = createQdiiEstimates(deps);
+  const fundCache = new DailyCache<FundDetail>();
+
+  async function fundDetail(code: string, asOf: Date): Promise<FundDetail | null> {
+    const today = shanghaiDate(asOf);
+    const cached = fundCache.get(today, code);
+    if (cached) return cached;
+    try {
+      const fund = await deps.funds.get(code);
+      if (!fund || fund.code !== code) return null;
+      fundCache.set(today, code, fund);
+      return fund;
+    } catch (error) {
+      if (!(error instanceof UpstreamError)) throw error;
+      console.warn('[bafang-core] estimate calendar unavailable', code, error.kind);
+      return null;
+    }
+  }
+
+  async function estimateKind(code: string, asOf: Date): Promise<'qdii' | 'domestic' | 'unknown'> {
+    if (code === VERIFIED_QDII_CODE) return 'qdii';
+    const fund = await fundDetail(code, asOf);
+    if (fund) return fund.category === 'qdii' ? 'qdii' : 'domestic';
+    // A verified quote can identify a domestic fund until the next open, even if its price expired.
+    const source = cache.get(code)?.source;
+    if (source && nextMarketOpen(source.time, deps.calendar) > asOf) {
+      const status = marketStatus(asOf, deps.calendar);
+      if (status === 'pre_market' || status === 'holiday') return 'domestic';
+    }
+    return 'unknown';
+  }
 
   async function fundCalendar(code: string, asOf: Date): Promise<TradingCalendar | null> {
-    const today = shanghaiDate(asOf);
-    let known = calendarKnown.get(today, code);
-    if (known === undefined) {
-      try {
-        const fund = await deps.funds.get(code);
-        if (!fund) return null;
-        // 现有元数据没有 QDII 的境外市场映射，不能用 A 股日历推断其估值基准。
-        known =
-          fund.category !== 'qdii' &&
-          /^(股票型|混合型|债券型|指数型|货币型|FOF)(?:-|$)/i.test(fund.type?.trim() ?? '');
-        calendarKnown.set(today, code, known);
-      } catch (error) {
-        if (!(error instanceof UpstreamError)) throw error;
-        console.warn('[bafang-core] estimate calendar unavailable', code, error.kind);
-        return null;
-      }
-    }
-    return known ? deps.calendar : null;
+    const fund = await fundDetail(code, asOf);
+    return fund &&
+      fund.category !== 'qdii' &&
+      /^(股票型|混合型|债券型|指数型|货币型|FOF)(?:-|$)/i.test(fund.type?.trim() ?? '')
+      ? deps.calendar
+      : null;
   }
 
   /** Loads a source and records when its result was observed (returned or failed). */
@@ -147,8 +172,8 @@ export function createEstimateService(deps: EstimateServiceDeps): EstimateServic
     }
   }
 
-  return {
-    async batch(codes, now = deps.clock.now()) {
+  const domesticEstimates = {
+    async batch(codes: readonly string[], now: Date): Promise<EstimateBatch> {
       const status = marketStatus(now, deps.calendar);
       const time = now.toISOString();
       if (deps.calendar.hasCoverage?.(now) !== true) {
@@ -271,6 +296,37 @@ export function createEstimateService(deps: EstimateServiceDeps): EstimateServic
         }),
       };
     },
+  };
+
+  return {
+    async batch(codes, now = deps.clock.now()) {
+      const groups = await Promise.all(codes.map((code) => estimateKind(code, now)));
+      const [domestic, overseas, unknown] = await Promise.all([
+        domesticEstimates.batch(
+          codes.filter((_code, i) => groups[i] === 'domestic'),
+          now,
+        ),
+        Promise.all(
+          codes
+            .filter((_code, i) => groups[i] === 'qdii')
+            .map((code) => qdiiEstimates.item(code, now)),
+        ),
+        Promise.all(
+          codes
+            .filter((_code, i) => groups[i] === 'unknown')
+            .map(async (code): Promise<EstimateItem> => ({
+              code,
+              status: 'unavailable',
+              estimate: null,
+              ...(await qdiiEstimates.unclassified(code, now)),
+            })),
+        ),
+      ]);
+      const items = new Map(
+        [...domestic.items, ...overseas, ...unknown].map((item) => [item.code, item]),
+      );
+      return { ...domestic, items: codes.map((code) => items.get(code)!) };
+    },
     async intraday(code, asOf = deps.clock.now()) {
       const status = marketStatus(asOf, deps.calendar);
       const empty: IntradayEstimate = {
@@ -284,6 +340,17 @@ export function createEstimateService(deps: EstimateServiceDeps): EstimateServic
         points: [],
         coverage: { returnedPoints: 0, omittedPoints: 0 },
       };
+      const kind = await estimateKind(code, asOf);
+      if (kind === 'qdii') {
+        const { status, qdii, latestNav, unavailableReason } = await qdiiEstimates.item(
+          code,
+          asOf,
+          true,
+        );
+        return { ...empty, status, qdii, latestNav, unavailableReason };
+      }
+      if (kind === 'unknown')
+        return { ...empty, ...(await qdiiEstimates.unclassified(code, asOf)) };
       if (deps.calendar.hasCoverage?.(asOf) !== true) return empty;
       if (status === 'pre_market' || status === 'holiday') return { ...empty, status };
       const calendar = await fundCalendar(code, asOf);

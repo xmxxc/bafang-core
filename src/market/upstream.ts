@@ -51,10 +51,10 @@ export class UpstreamError extends Error {
 }
 
 /** 同时中止网络 I/O 和结束调用方的等待，包括忽略中止信号的传输或响应体。 */
-async function fetchWithin(
+export async function fetchWithin<T>(
   ms: number,
-  fetchText: (signal: AbortSignal) => Promise<string>,
-): Promise<string> {
+  load: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const timeout = () => new UpstreamError('timeout', 'upstream request timed out');
   if (ms <= 0) throw timeout();
   const controller = new AbortController();
@@ -63,7 +63,7 @@ async function fetchWithin(
     timer = setTimeout(() => reject(timeout()), Math.ceil(ms));
   });
   try {
-    return await Promise.race([expired, fetchText(controller.signal)]);
+    return await Promise.race([expired, load(controller.signal)]);
   } catch (error) {
     // A non-success HTTP status can arrive before its response body finishes streaming.
     controller.abort(error);

@@ -71,7 +71,7 @@ export function createPositionGains(deps: {
     ];
     const batch =
       tradingDay && unconfirmed.length > 0 ? await deps.estimates.batch(unconfirmed, now) : null;
-    const estimates = new Map(batch?.items.map((item) => [item.code, item.estimate]));
+    const estimates = new Map(batch?.items.map((item) => [item.code, item]));
     return items.map((item) => {
       const baseNav = previous.get(item.fundCode);
       const prior = baseNav ? parseFixed(baseNav.unitNav, 4, { round: true }) : null;
@@ -108,10 +108,18 @@ export function createPositionGains(deps: {
             fallback: false,
           };
         } else {
-          const estimate = estimates.get(item.fundCode);
+          const estimateItem = estimates.get(item.fundCode);
+          const estimate = estimateItem?.estimate;
+          const qdii = estimateItem?.qdii;
+          // The portfolio's Shanghai «today» may already be the next day in New York.
+          const sameNavPeriod =
+            !qdii ||
+            (qdii.valuationNavDate === today &&
+              qdii.expectedBaseNavDate === baseNav?.date &&
+              estimateItem.latestNav?.unitNav === formatFixed(prior));
           // 行情接口的百分数转为十进制文本，按 6 位百分数定点舍入；除以 100 只调整 scale。
           const percent = estimate ? estimatePercent(estimate.changePercent) : null;
-          if (estimate && percent) {
+          if (estimate && percent && sameNavPeriod) {
             gain = multiply(denominator, { value: percent.value, scale: percent.scale + 2 }, 2);
             status = 'estimated';
             quote = {

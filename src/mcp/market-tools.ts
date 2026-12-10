@@ -63,7 +63,7 @@ export function registerMarketTools(
   );
   read(
     'fund_estimates_intraday',
-    'Get the available intraday indicative estimate series for one fund.',
+    'Get the available intraday indicative estimate series for one fund. QDII items include their latest published NAV and the reason a series is unavailable.',
     codeSchema,
     ({ code }) => estimates.intraday(code),
     true,

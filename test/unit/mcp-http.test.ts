@@ -43,6 +43,7 @@ const initialize = {
 describe('MCP Streamable HTTP transport', () => {
   let pool: Pool;
   let app: Hono;
+  let now: string;
 
   function send(body: string, additionalHeaders: Record<string, string> = {}) {
     return app.request(url.toString(), {
@@ -68,9 +69,15 @@ describe('MCP Streamable HTTP transport', () => {
     // The pool is lazy; these requests never execute a PostgreSQL query.
     pool = new Pool();
     const database = createDb(pool);
-    const clock = { now: () => new Date('2026-11-06T02:00:00Z') };
-    const calendar = new ChineseTradingCalendar();
-    const upstream = new RecordedUpstream(eastmoneySamples);
+    now = '2026-11-06T02:00:00Z';
+    const clock = { now: () => new Date(now) };
+    const calendar = new ChineseTradingCalendar([], [2026]);
+    const upstream = new RecordedUpstream((url) => {
+      if (url.searchParams.get('fundCode') === '017641') {
+        return '{"ErrCode":0,"Data":{"LSJZList":[{"FSRQ":"2026-11-09","DWJZ":"2.0000"}]}}';
+      }
+      return eastmoneySamples(url);
+    });
     const funds = createFundService({ upstream, clock });
     const holdings = createHoldingsService({ upstream, clock, calendar });
     const nav = createNavService({ upstream, clock, calendar });
@@ -86,6 +93,36 @@ describe('MCP Streamable HTTP transport', () => {
   });
 
   afterEach(async () => pool.end());
+
+  it('keeps the QDII decision and official NAV on the MCP item', async () => {
+    now = '2026-11-10T16:10:00Z'; // 00:10 Shanghai, 11:10 New York
+    const response = await rpc('tools/call', {
+      name: 'fund_estimates',
+      arguments: { codes: ['017641', '017641'] },
+    });
+    expect(await response.json()).toMatchObject({
+      result: {
+        structuredContent: {
+          time: '2026-11-10T16:10:00.000Z',
+          items: [
+            {
+              code: '017641',
+              status: 'unavailable',
+              estimate: null,
+              unavailableReason: 'valuation_source_unconfigured',
+              latestNav: { navDate: '2026-11-09', unitNav: '2.0000' },
+              qdii: {
+                shareCurrency: 'CNY',
+                benchmarkMarketStatus: 'trading',
+                valuationNavDate: '2026-11-10',
+                shanghaiDate: '2026-11-11',
+              },
+            },
+          ],
+        },
+      },
+    });
+  });
 
   it('negotiates with the official client, filters read scope and runs a real market read', async () => {
     const client = new Client({ name: 'official-client-test', version: '1.0.0' });

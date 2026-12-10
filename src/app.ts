@@ -53,6 +53,7 @@ import { createFundService } from './market/funds';
 import { createHoldingsService } from './market/holdings';
 import { createNavService } from './market/nav';
 import { createEstimateService } from './market/estimates';
+import type { QdiiValuationProvider } from './market/qdii-estimates';
 import { marketStatus } from './market/status';
 import { createIndexService } from './market/indices';
 import { registerMcp } from './mcp';
@@ -166,6 +167,8 @@ export interface AppDeps {
   hkTradingCalendar?: SessionCalendar;
   /** 统一上游抓取适配器；测试时整体替换为录制样本。 */
   upstream?: UpstreamFetcher;
+  /** 可选的可信人民币 QDII 份额估值适配器。 */
+  qdiiValuationProvider?: QdiiValuationProvider;
   /** 一次重仓股查询全部上游调用的共同期限（毫秒），默认 45 秒；测试用短期限。 */
   holdingsDeadlineMs?: number;
 }
@@ -312,6 +315,7 @@ export function createApp(deps: AppDeps = {}): App {
     nav,
     funds,
     holdings,
+    qdiiValuationProvider: deps.qdiiValuationProvider,
   });
   const positions = resolved.database
     ? createPositionService({
@@ -408,16 +412,7 @@ export function createApp(deps: AppDeps = {}): App {
     if (!fund) {
       return c.json(errorBody('fund_not_found', `没有代码为 ${code} 的基金`), 404);
     }
-    return c.json(
-      {
-        code: fund.code,
-        name: fund.name,
-        category: fund.category,
-        type: fund.type,
-        settlement: fund.settlement,
-      },
-      200,
-    );
+    return c.json(fund, 200);
   });
 
   app.openapi(latestNavRoute, async (c) => {

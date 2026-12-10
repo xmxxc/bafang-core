@@ -32,8 +32,8 @@ export interface NavPoint {
 }
 
 export interface NavService {
-  /** 最新一期净值；基金无净值数据时返回 null。 */
-  latest(code: string, asOf?: Date): Promise<LatestNav | null>;
+  /** 最新一期净值；基金无净值数据时返回 null。fresh 绕过境内公布窗口缓存。 */
+  latest(code: string, asOf?: Date, options?: { fresh?: boolean }): Promise<LatestNav | null>;
   /** 按区间返回历史净值序列（最新在前）；基金无净值数据时返回 null。 */
   history(code: string, range: NavRange, asOf?: Date): Promise<NavPoint[] | null>;
   /**
@@ -66,10 +66,12 @@ export function createNavService(deps: NavServiceDeps): NavService {
   const historyPoll = new PollCache<NavPoint[]>(NAV_PUBLISH_POLL_MS);
 
   const service: NavService = {
-    async latest(code, now = deps.clock.now()) {
-      const expectedDate = expectedPublishDate(now, deps.calendar);
-      const cached = latestCache.get(expectedDate, code) ?? latestPoll.get(code, now.getTime());
-      if (cached) return cached;
+    async latest(code, now = deps.clock.now(), options) {
+      const expectedDate = options?.fresh ? null : expectedPublishDate(now, deps.calendar);
+      if (expectedDate !== null) {
+        const cached = latestCache.get(expectedDate, code) ?? latestPoll.get(code, now.getTime());
+        if (cached) return cached;
+      }
       const page = await fetchNavPage(deps.upstream, code, 1, 1);
       const point = page[0];
       if (!point) return null;
@@ -79,6 +81,8 @@ export function createNavService(deps: NavServiceDeps): NavService {
         cumulativeNav: point.cumulativeNav,
         dailyChange: point.dailyChange,
       };
+      // QDII can publish on a different schedule. A fresh read is independent of the domestic cache.
+      if (expectedDate === null) return latest;
       if (point.date < expectedDate) {
         latestPoll.set(code, latest, now.getTime());
       } else {
