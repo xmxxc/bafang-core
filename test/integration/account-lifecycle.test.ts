@@ -3,6 +3,7 @@ import { createApp } from '../../src/app';
 import { createDb } from '../../src/db';
 import { purgeExpiredAccounts } from '../../src/platform/account-lifecycle';
 import { ChineseTradingCalendar } from '../../src/trading-calendar';
+import { testAccessTokenEncryptionKey } from '../support/access-tokens';
 import { estimateSamples, RecordedUpstream } from '../support/recorded-upstream';
 import { createTestSchema, dropTestSchema, type TestSchema } from '../support/test-db';
 
@@ -43,6 +44,7 @@ describe('Studio user export and cooling deletion', () => {
     now = START;
     code = '';
     app = createApp({
+      accessTokenEncryptionKey: testAccessTokenEncryptionKey,
       database: db,
       clock,
       mailer: {
@@ -163,12 +165,29 @@ describe('Studio user export and cooling deletion', () => {
     expect(
       await (await request('/v1/me/access-tokens', 'GET', recovered.headers)).json(),
     ).toMatchObject({
-      items: [{ id: issued.item.id, revokedAt: new Date(deadline - WEEK_MS).toISOString() }],
+      items: [
+        {
+          id: issued.item.id,
+          revokedAt: new Date(deadline - WEEK_MS).toISOString(),
+          revealable: false,
+        },
+      ],
     });
     expect(
       await (await request('/v1/me/access-tokens', 'GET', other.headers)).json(),
     ).toMatchObject({ items: [{ name: 'other MCP read', revokedAt: null }] });
     expect((await request('/v1/me', 'GET', owner.headers)).status).toBe(401);
+    expect(
+      (await request(`/v1/me/access-tokens/${issued.item.id}/reveal`, 'POST', recovered.headers))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await fixture!.pool.query('SELECT encrypted_token FROM access_tokens WHERE id = $1', [
+          issued.item.id,
+        ])
+      ).rows,
+    ).toEqual([{ encrypted_token: null }]);
   });
 
   it('exports only the owner’s data, including switch-ins with and without a position, and purges it at expiry', async () => {
@@ -236,6 +255,10 @@ describe('Studio user export and cooling deletion', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     const text = await response.text();
+    const stored = await fixture!.pool.query<{ encrypted_token: string }>(
+      'SELECT encrypted_token FROM access_tokens WHERE id = $1',
+      [issued.item.id],
+    );
     expect(JSON.parse(text)).toMatchObject({
       version: 1,
       exportedAt: '2026-11-06T02:00:00.000Z',
@@ -281,6 +304,8 @@ describe('Studio user export and cooling deletion', () => {
       'foreign MCP',
       '000216',
       issued.token,
+      stored.rows[0]!.encrypted_token,
+      'encryptedToken',
       owner.cookie.split('=')[1]!,
       email,
       'tokenHash',

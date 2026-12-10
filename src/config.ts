@@ -33,6 +33,8 @@ const EnvSchema = z.object({
   WECHAT_QR_TTL_SECONDS: z.coerce.number().int().min(60).max(600).default(300),
   /** 绑定码 HMAC；仅明确 development/test 环境允许开发默认值。 */
   BIND_CODE_SECRET: z.string().optional(),
+  /** 访问令牌专用的 32 字节加密密钥，十六进制表示。 */
+  ACCESS_TOKEN_ENCRYPTION_KEY: z.string().optional(),
 });
 
 export type Config = z.infer<typeof EnvSchema>;

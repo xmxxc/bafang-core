@@ -156,6 +156,8 @@ export interface AppDeps {
   qrTicketTtlMs?: number;
   /** 绑定码 HMAC 密钥；生产环境应显式配置。 */
   bindCodeSecret?: string;
+  /** 访问令牌专用加密密钥，由后端配置。 */
+  accessTokenEncryptionKey?: string;
   /** 测试替换绑定码随机出口。 */
   bindCodeGenerator?: () => string;
   clock?: Clock;
@@ -491,7 +493,13 @@ export function createApp(deps: AppDeps = {}): App {
       : null,
   );
   registerAccountLifecycleRoutes(app, resolved.database, resolved.clock, requireLogin);
-  registerAccessTokenRoutes(app, resolved.database, resolved.clock, requireLogin);
+  registerAccessTokenRoutes(
+    app,
+    resolved.database,
+    resolved.clock,
+    requireLogin,
+    deps.accessTokenEncryptionKey,
+  );
   const channels = resolved.database ? createChannelService(resolved.database) : null;
 
   app.use('/v1/recurring-plans/*', async (c, next) => {

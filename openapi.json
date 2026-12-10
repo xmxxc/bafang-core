@@ -119,6 +119,8 @@
                   "rate_limited",
                   "unauthorized",
                   "account_deletion_pending",
+                  "access_token_not_revealable",
+                  "access_token_encryption_not_configured",
                   "wechat_not_configured",
                   "wechat_code_invalid",
                   "wechat_unavailable",
@@ -4643,6 +4645,16 @@
         "responses": {
           "200": {
             "description": "访问令牌的元数据，含已撤销的令牌",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4684,6 +4696,10 @@
                               "null"
                             ],
                             "format": "date-time"
+                          },
+                          "revealable": {
+                            "type": "boolean",
+                            "description": "未撤销且已存有加密副本"
                           }
                         },
                         "required": [
@@ -4692,7 +4708,8 @@
                           "scope",
                           "createdAt",
                           "lastUsedAt",
-                          "revokedAt"
+                          "revokedAt",
+                          "revealable"
                         ]
                       }
                     }
@@ -4746,7 +4763,7 @@
           }
         ],
         "summary": "签发访问令牌",
-        "description": "默认只读。仅在签发成功时返回一次令牌明文。",
+        "description": "默认只读。签发时返回明文，同一用户可在任意网页会话中再次查看。",
         "requestBody": {
           "required": true,
           "content": {
@@ -4779,6 +4796,16 @@
         "responses": {
           "201": {
             "description": "令牌及元数据",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4821,6 +4848,10 @@
                             "null"
                           ],
                           "format": "date-time"
+                        },
+                        "revealable": {
+                          "type": "boolean",
+                          "description": "未撤销且已存有加密副本"
                         }
                       },
                       "required": [
@@ -4829,7 +4860,8 @@
                         "scope",
                         "createdAt",
                         "lastUsedAt",
-                        "revokedAt"
+                        "revokedAt",
+                        "revealable"
                       ]
                     }
                   },
@@ -4882,7 +4914,121 @@
             }
           },
           "503": {
-            "description": "数据库不可用",
+            "description": "数据库不可用，或服务端访问令牌加密密钥缺失或格式错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/access-tokens/{id}/reveal": {
+      "post": {
+        "tags": [
+          "access-tokens"
+        ],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "查看自己的访问令牌明文",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "访问令牌明文",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "token"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "令牌 ID 格式不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要有效的网页 Cookie 会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "未找到访问令牌，或令牌已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "旧版访问令牌没有可查看的明文",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "无法解密访问令牌，或出现内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据库不可用，或服务端访问令牌加密密钥缺失或格式错误",
             "content": {
               "application/json": {
                 "schema": {

@@ -30,6 +30,7 @@ const app = createApp({
   wechatNickname: createWeChatNicknameCheck(wechatAccessToken),
   qrTicketTtlMs: config.WECHAT_QR_TTL_SECONDS * 1000,
   bindCodeSecret: config.BIND_CODE_SECRET,
+  accessTokenEncryptionKey: config.ACCESS_TOKEN_ENCRYPTION_KEY,
   tradingCalendar,
   hkTradingCalendar: await loadHongKongTradingCalendar(pool),
 });

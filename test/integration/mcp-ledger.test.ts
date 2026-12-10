@@ -3,6 +3,7 @@ import { createApp, type App } from '../../src/app';
 import { createDb } from '../../src/db';
 import type { EmailLoginResponse } from '../../src/routes/auth';
 import { ChineseTradingCalendar } from '../../src/trading-calendar';
+import { testAccessTokenEncryptionKey } from '../support/access-tokens';
 import { eastmoneySamples, RecordedUpstream } from '../support/recorded-upstream';
 import { createTestSchema, dropTestSchema, type TestSchema } from '../support/test-db';
 
@@ -19,6 +20,7 @@ describe('MCP ledger tools', () => {
     schema = await createTestSchema();
     accountNumber = 0;
     app = createApp({
+      accessTokenEncryptionKey: testAccessTokenEncryptionKey,
       database: createDb(schema.pool),
       clock: { now: () => now },
       tradingCalendar: new ChineseTradingCalendar([]),

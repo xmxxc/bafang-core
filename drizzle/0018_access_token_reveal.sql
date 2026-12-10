@@ -1,0 +1,1 @@
+ALTER TABLE "access_tokens" ADD COLUMN "encrypted_token" text;

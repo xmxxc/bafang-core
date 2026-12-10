@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, exists, gt, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { sha256Hex } from '../auth/token';
 import type { Db } from '../db';
 import { sessions, users } from '../db/schema';
 import { AuthError } from '../auth/service';
+import { decryptAccessToken, encryptAccessToken } from './token-encryption';
 import { accessTokenAudits, accessTokens } from './token-schema';
 
 const PAT_PREFIX = 'bafang_pat_';
@@ -22,17 +23,33 @@ export const accessTokenMetadata = {
   revokedAt: accessTokens.revokedAt,
 };
 
+const listedAccessToken = {
+  ...accessTokenMetadata,
+  revealable: sql<boolean>`${accessTokens.revokedAt} is null and ${accessTokens.encryptedToken} is not null`,
+};
+
 export type AccessTokenMetadata = Pick<
   typeof accessTokens.$inferSelect,
   keyof typeof accessTokenMetadata
->;
+> & { revealable: boolean };
 
 export function listAccessTokens(db: Db, userId: string) {
   return db
-    .select(accessTokenMetadata)
+    .select(listedAccessToken)
     .from(accessTokens)
     .where(eq(accessTokens.userId, userId))
     .orderBy(desc(accessTokens.createdAt), asc(accessTokens.id));
+}
+
+function requireEncryptionKey(key: Buffer | undefined): Buffer {
+  if (!key) {
+    throw new AuthError(
+      'access_token_encryption_not_configured',
+      '访问令牌加密未配置，请联系服务管理员检查服务端 ACCESS_TOKEN_ENCRYPTION_KEY',
+      503,
+    );
+  }
+  return key;
 }
 
 export async function issueAccessToken(
@@ -41,6 +58,7 @@ export async function issueAccessToken(
   sessionId: string,
   input: { name: string; scope: 'read' | 'write' },
   now: Date,
+  encryptionKey: Buffer | undefined,
 ) {
   return db.transaction(async (tx) => {
     // Serialize issuance with the privacy worker's deletion scheduling and bulk revocation.
@@ -65,19 +83,53 @@ export async function issueAccessToken(
       .for('share');
     if (!session) throw new AuthError('unauthorized', '需要有效的网页会话', 401);
 
+    const key = requireEncryptionKey(encryptionKey);
+    const id = randomUUID();
     const token = PAT_PREFIX + randomBytes(32).toString('base64url');
     const [item] = await tx
       .insert(accessTokens)
-      .values({ userId, ...input, tokenHash: sha256Hex(token), createdAt: now })
+      .values({
+        id,
+        userId,
+        ...input,
+        tokenHash: sha256Hex(token),
+        encryptedToken: encryptAccessToken(token, key, userId, id),
+        createdAt: now,
+      })
       .returning(accessTokenMetadata);
-    return { token, item: item! };
+    return { token, item: { ...item!, revealable: true } };
   });
+}
+
+export async function revealAccessToken(
+  db: Db,
+  userId: string,
+  id: string,
+  encryptionKey: Buffer | undefined,
+) {
+  const [item] = await db
+    .select({ id: accessTokens.id, encryptedToken: accessTokens.encryptedToken })
+    .from(accessTokens)
+    .where(and(eq(accessTokens.userId, userId), eq(accessTokens.id, id), activeAccessToken(db)));
+  if (!item) throw new AuthError('not_found', '未找到可查看的访问令牌', 404);
+  if (item.encryptedToken === null) {
+    throw new AuthError('access_token_not_revealable', '此旧版访问令牌无法查看，请创建新令牌', 409);
+  }
+  return decryptAccessToken(
+    item.encryptedToken,
+    requireEncryptionKey(encryptionKey),
+    userId,
+    item.id,
+  );
 }
 
 export async function revokeAccessToken(db: Db, userId: string, id: string, now: Date) {
   const [item] = await db
     .update(accessTokens)
-    .set({ revokedAt: sql`coalesce(${accessTokens.revokedAt}, ${now.toISOString()}::timestamptz)` })
+    .set({
+      revokedAt: sql`coalesce(${accessTokens.revokedAt}, ${now.toISOString()}::timestamptz)`,
+      encryptedToken: null,
+    })
     .where(and(eq(accessTokens.userId, userId), eq(accessTokens.id, id)))
     .returning({ id: accessTokens.id });
   return !!item;

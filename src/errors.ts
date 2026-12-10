@@ -10,6 +10,8 @@ export const ErrorCodeSchema = z.enum([
   'rate_limited',
   'unauthorized',
   'account_deletion_pending',
+  'access_token_not_revealable',
+  'access_token_encryption_not_configured',
   'wechat_not_configured',
   'wechat_code_invalid',
   'wechat_unavailable',
