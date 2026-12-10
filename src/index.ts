@@ -20,6 +20,7 @@ const wechatAccessToken = createWeChatAccessToken(config);
 const pool = createPool(toDbConfig(config));
 const database = createDb(pool);
 const tradingCalendar = await loadTradingCalendar(pool);
+const settlementRunMinutes = parseSettlementRunMinutes(config.SETTLEMENT_ROUNDS);
 const app = createApp({
   db: createHealthProbe(pool),
   database,
@@ -32,6 +33,7 @@ const app = createApp({
   bindCodeSecret: config.BIND_CODE_SECRET,
   accessTokenEncryptionKey: config.ACCESS_TOKEN_ENCRYPTION_KEY,
   tradingCalendar,
+  settlementRunMinutes,
   hkTradingCalendar: await loadHongKongTradingCalendar(pool),
 });
 
@@ -42,7 +44,7 @@ const stopSettlementScheduler = app.settlementJob
         clock: { now: () => new Date() },
         calendar: tradingCalendar,
       },
-      { runMinutes: parseSettlementRunMinutes(config.SETTLEMENT_ROUNDS) },
+      { runMinutes: settlementRunMinutes },
     )
   : () => undefined;
 

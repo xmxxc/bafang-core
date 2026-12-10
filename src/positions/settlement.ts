@@ -3,7 +3,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { Db } from '../db';
 import { positions, switches, trades, users } from '../db/schema';
 import { shanghaiDate, shanghaiMinutesOfDay, type Clock } from '../clock';
-import type { LatestNav, NavPoint, NavService } from '../market/nav';
+import type { NavPoint, NavService } from '../market/nav';
 import type { TradingCalendar } from '../trading-calendar';
 import { linkPendingSwitchIns } from './switch-targets';
 import {
@@ -54,11 +54,13 @@ interface Candidate {
   userId: string;
 }
 
-function exactNav(
-  latest: LatestNav | null,
-  history: NavPoint[] | null,
+export async function findNav(
+  nav: Pick<NavService, 'latest' | 'history'>,
+  fundCode: string,
   date: string,
-): NavPoint | null {
+): Promise<NavPoint | null> {
+  // A future/latest point is not sufficient: confirmation must use the application date's NAV.
+  const latest = await nav.latest(fundCode);
   if (latest?.navDate === date) {
     return {
       date: latest.navDate,
@@ -67,19 +69,13 @@ function exactNav(
       dailyChange: latest.dailyChange,
     };
   }
-  return history?.find((point) => point.date === date) ?? null;
-}
-
-async function findNav(nav: NavService, fundCode: string, date: string): Promise<NavPoint | null> {
-  // A future/latest point is not sufficient: confirmation must use the application date's NAV.
-  const latest = await nav.latest(fundCode);
-  if (latest?.navDate === date) return exactNav(latest, null, date);
-  const recentHistory = await nav.history(fundCode, '1m');
-  const recent = exactNav(latest, recentHistory, date);
-  if (recent) return recent;
   // A long-delayed or manually backfilled trade can be older than one month.
-  const longHistory = await nav.history(fundCode, '1y');
-  return exactNav(latest, longHistory, date);
+  for (const range of ['1m', '1y'] as const) {
+    const history = await nav.history(fundCode, range);
+    const exact = history?.find((point) => point.date === date);
+    if (exact) return exact;
+  }
+  return null;
 }
 
 function confirmationShares(amountText: string, feeRateText: string, navText: string): Fixed {
@@ -369,7 +365,7 @@ export function startSettlementScheduler(
         const summary = await job.run();
         console.log(
           '[bafang-core] trade settlement',
-          JSON.stringify({ round: `${date} ${formatMinutes(round)}`, ...summary }),
+          JSON.stringify({ round: `${date} ${formatSettlementRound(round)}`, ...summary }),
         );
       } catch (error) {
         console.error('[bafang-core] trade settlement failed', error);
@@ -396,6 +392,6 @@ export function startSettlementScheduler(
   return scheduler;
 }
 
-function formatMinutes(minutes: number): string {
+export function formatSettlementRound(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 }

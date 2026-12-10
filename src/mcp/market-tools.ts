@@ -56,9 +56,13 @@ export function registerMarketTools(
   );
   read(
     'fund_estimates',
-    'Get current indicative estimates for up to 20 fund codes.',
+    'Get current indicative estimates for up to 20 funds, with the mainland China market status in Asia/Shanghai.',
     z.strictObject({ codes: z.array(FundCodeSchema).min(1).max(20) }),
-    ({ codes }) => estimates.batch([...new Set(codes)]),
+    async ({ codes }) => ({
+      ...(await estimates.batch([...new Set(codes)])),
+      market: 'cn' as const,
+      timeZone: 'Asia/Shanghai' as const,
+    }),
     true,
   );
   read(

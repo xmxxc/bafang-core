@@ -36,7 +36,11 @@ function rpcError(
   return Response.json({ jsonrpc: '2.0', id: null, error: { code, message } }, { status, headers });
 }
 
-type Deps = MarketToolsDeps & { database?: Db; calendar: TradingCalendar };
+type Deps = MarketToolsDeps & {
+  database?: Db;
+  calendar: TradingCalendar;
+  settlementRunMinutes?: readonly number[];
+};
 
 export function registerMcp<E extends Env>(app: Hono<E>, { database: db, ...deps }: Deps) {
   const registry = db && createToolRegistry(db, deps.clock);
@@ -104,6 +108,23 @@ export function registerMcp<E extends Env>(app: Hono<E>, { database: db, ...deps
       }
     } else if (protocolVersion !== null && !PROTOCOL_VERSIONS.includes(protocolVersion)) {
       return rpcError(400, -32000, 'Unsupported MCP protocol version');
+    }
+
+    // Keep the SDK's raw validation diagnostics for malformed tool calls out of the response.
+    if (
+      'id' in envelope.data &&
+      'method' in envelope.data &&
+      envelope.data.method === 'tools/call' &&
+      !CallToolRequestSchema.safeParse(message).success
+    ) {
+      return Response.json({
+        jsonrpc: '2.0',
+        id: envelope.data.id,
+        error: {
+          code: ErrorCode.InvalidParams,
+          message: 'Invalid tool call. Expected a tool name and an arguments object.',
+        },
+      });
     }
 
     const server = new Server(
