@@ -57,7 +57,7 @@ core 不使用 PostgreSQL 超级用户。postgres 首次初始化（空数据卷
 
 ### 访问令牌加密密钥
 
-启用令牌创建和明文查看前，由服务管理员用 `openssl rand -hex 32` 生成独立的 32 字节随机密钥，将输出的 64 位十六进制字符串设为 `ACCESS_TOKEN_ENCRYPTION_KEY`。Docker Compose 部署将该值放在 VPS 的 `.env.production` 中，并限制文件的读取权限（例如 `chmod 600 .env.production`）。其他部署方式可由服务端密钥管理器注入同名环境变量。Compose 只把这个密钥传给 `core`。
+启用令牌创建和明文查看前，由服务管理员用 `openssl rand -hex 32` 生成独立的 32 字节随机密钥，将输出的 64 个十六进制字符设为 `ACCESS_TOKEN_ENCRYPTION_KEY`。Docker Compose 部署将该值放在 VPS 的 `.env.production` 中，并限制文件的读取权限（例如 `chmod 600 .env.production`）。其他部署方式可由服务端密钥管理器注入同名环境变量。现有生产部署应在升级前同步 VPS 上 `compose.prod.yaml` 的 `core.environment` 密钥配置；自动发布使用 VPS 上的 Compose 文件。
 
 同一部署的所有 Core 实例必须使用同一个值。密钥需跨重启、发布和恢复持久保留，备份时与数据库分开存放。丢失或更换密钥后，旧加密副本只有用原密钥才能解密。若无法恢复原密钥，请撤销受影响的令牌并重新签发。缺失或格式错误时，创建和查看有加密副本的令牌返回 `503 access_token_encryption_not_configured`，已签发令牌仍可通过摘要鉴权。用户在任何已登录的网页会话中查看自己的令牌，无需在个人设备上设置环境变量。
 
