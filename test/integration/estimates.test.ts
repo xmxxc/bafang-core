@@ -33,8 +33,9 @@ function movableClock(iso: string) {
   };
 }
 
-/** 一旦被调用就让请求以 500 失败：用来说明盘前、休市不会去访问上游。 */
-const mustNotFetch: Replay = (url) => {
+/** 在境内盘前或休市，仅查询基金分类以确认是否需要境外估值。 */
+const fundMetadataOnly: Replay = (url) => {
+  if (url.hostname === 'fundmobapi.eastmoney.com') return eastmoneySamples(url);
   throw new Error(`unexpected upstream request ${url.href}`);
 };
 
@@ -203,10 +204,15 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
       const body = await get(app(), '110020,000001,040046');
       expect(body.marketStatus).toBe('trading');
       expect(body.time).toBe('2026-11-06T02:00:00.000Z');
-      expect(body.items).toEqual([
+      expect(body.items).toMatchObject([
         { code: '110020', status: 'estimated', estimate: TIANTIAN_110020 },
         { code: '000001', status: 'estimated', estimate: TIANTIAN_000001 },
-        { code: '040046', status: 'unavailable', estimate: null },
+        {
+          code: '040046',
+          status: 'unavailable',
+          estimate: null,
+          unavailableReason: 'market_mapping_unknown',
+        },
       ]);
     });
 
@@ -232,6 +238,20 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
 
     it('accepts exactly 50 codes', async () => {
       const codes = Array.from({ length: 50 }, (_, i) => String(i).padStart(6, '0'));
+      const replay = samples();
+      upstream.use((url) => {
+        if (
+          url.hostname === 'fundmobapi.eastmoney.com' &&
+          url.searchParams.get('FCODE') !== '000001'
+        )
+          return '{"ErrCode":0,"Datas":null}';
+        if (
+          url.hostname === 'api.fund.eastmoney.com' &&
+          url.searchParams.get('fundCode') !== '000001'
+        )
+          return '{"ErrCode":0,"Data":{"LSJZList":[]}}';
+        return replay(url);
+      });
       const body = await get(app(), codes.join(','));
       expect(body.items).toHaveLength(50);
     });
@@ -483,7 +503,7 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
       const text = await res.text();
       const body = JSON.parse(text) as EstimateBatchResponse;
       expect(body.marketStatus).toBe('trading');
-      expect(body.items).toEqual([
+      expect(body.items).toMatchObject([
         { code: '110020', status: 'unavailable', estimate: null },
         { code: '000001', status: 'unavailable', estimate: null },
       ]);
@@ -493,7 +513,13 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
     it('marks a fund unavailable when neither source knows it', async () => {
       const body = await get(app(), '999999,110020');
       expect(body.items).toEqual([
-        { code: '999999', status: 'unavailable', estimate: null },
+        {
+          code: '999999',
+          status: 'unavailable',
+          estimate: null,
+          latestNav: null,
+          unavailableReason: 'fund_metadata_unavailable',
+        },
         { code: '110020', status: 'estimated', estimate: TIANTIAN_110020 },
       ]);
     });
@@ -707,7 +733,13 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
           return replay(url);
         });
         expect((await get(app(), '000001')).items).toEqual([
-          { code: '000001', status: 'unavailable', estimate: null },
+          {
+            code: '000001',
+            status: 'unavailable',
+            estimate: null,
+            latestNav: { navDate: '2026-11-05', unitNav: '1.0000' },
+            unavailableReason: 'fund_metadata_unavailable',
+          },
         ]);
       },
     );
@@ -726,8 +758,13 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
             'var hq_str_fu_040046="华安纳斯达克100,15:31:00,7.3714,7.3159,7.3159,0,0.7583,2026-11-06,7.3159,0";',
         }),
       );
-      expect((await get(app(), '040046')).items).toEqual([
-        { code: '040046', status: 'unavailable', estimate: null },
+      expect((await get(app(), '040046')).items).toMatchObject([
+        {
+          code: '040046',
+          status: 'unavailable',
+          estimate: null,
+          unavailableReason: 'market_mapping_unknown',
+        },
       ]);
     });
 
@@ -738,8 +775,13 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
           ? new UpstreamError('timeout', 'metadata unavailable')
           : replay(url),
       );
-      expect((await get(app(), '000001')).items).toEqual([
-        { code: '000001', status: 'unavailable', estimate: null },
+      expect((await get(app(), '000001')).items).toMatchObject([
+        {
+          code: '000001',
+          status: 'unavailable',
+          estimate: null,
+          unavailableReason: 'fund_metadata_unavailable',
+        },
       ]);
     });
 
@@ -775,9 +817,14 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
         }),
       );
       const body = await get(app(), '110020,040046');
-      expect(body.items).toEqual([
+      expect(body.items).toMatchObject([
         { code: '110020', status: 'unavailable', estimate: null },
-        { code: '040046', status: 'unavailable', estimate: null },
+        {
+          code: '040046',
+          status: 'unavailable',
+          estimate: null,
+          unavailableReason: 'market_mapping_unknown',
+        },
       ]);
     });
 
@@ -785,7 +832,14 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
       // Recorded 2026-11-06: Tiantian has no estimate for 040046; Sina's line estimates on base
       // 7.8140, which is the 11-04 NAV, while the 11-05 NAV 7.3159 is already published.
       const body = await get(app(), '040046');
-      expect(body.items).toEqual([{ code: '040046', status: 'unavailable', estimate: null }]);
+      expect(body.items).toMatchObject([
+        {
+          code: '040046',
+          status: 'unavailable',
+          estimate: null,
+          unavailableReason: 'market_mapping_unknown',
+        },
+      ]);
     });
 
     it("adopts a regular fund's dated Tiantian estimate with the previous trading day base", async () => {
@@ -854,8 +908,13 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
       upstream.use(samples({ nav: upstreamDown() }));
       // No base can be confirmed, so no estimate is adopted — including the stale QDII one.
       const first = await get(target, '040046,000001,110020');
-      expect(first.items).toEqual([
-        { code: '040046', status: 'unavailable', estimate: null },
+      expect(first.items).toMatchObject([
+        {
+          code: '040046',
+          status: 'unavailable',
+          estimate: null,
+          unavailableReason: 'market_mapping_unknown',
+        },
         { code: '000001', status: 'unavailable', estimate: null },
         { code: '110020', status: 'unavailable', estimate: null },
       ]);
@@ -863,8 +922,13 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
       upstream.use(samples());
       clock.set('2026-11-06T02:00:30.000Z');
       const second = await get(target, '040046,000001,110020');
-      expect(second.items).toEqual([
-        { code: '040046', status: 'unavailable', estimate: null },
+      expect(second.items).toMatchObject([
+        {
+          code: '040046',
+          status: 'unavailable',
+          estimate: null,
+          unavailableReason: 'market_mapping_unknown',
+        },
         { code: '000001', status: 'estimated', estimate: TIANTIAN_000001 },
         { code: '110020', status: 'estimated', estimate: TIANTIAN_110020 },
       ]);
@@ -879,10 +943,15 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
       upstream.use(samples({ nav: upstreamDown() }));
       clock.set('2026-11-06T02:00:30.000Z');
       const body = await get(target, '000001,110020,040046');
-      expect(body.items).toEqual([
+      expect(body.items).toMatchObject([
         { code: '000001', status: 'estimated', estimate: TIANTIAN_000001 },
         { code: '110020', status: 'estimated', estimate: TIANTIAN_110020 },
-        { code: '040046', status: 'unavailable', estimate: null },
+        {
+          code: '040046',
+          status: 'unavailable',
+          estimate: null,
+          unavailableReason: 'market_mapping_unknown',
+        },
       ]);
     });
 
@@ -932,8 +1001,8 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
   });
 
   describe('market hours', () => {
-    it('returns pre_market for every fund before the open, without asking the upstream', async () => {
-      upstream.use(mustNotFetch);
+    it('returns pre_market for domestic funds before the open, without querying quotes', async () => {
+      upstream.use(fundMetadataOnly);
       clock.set('2026-11-06T01:29:59.000Z'); // 09:29:59
       const body = await get(app(), '110020,000001');
       expect(body.marketStatus).toBe('pre_market');
@@ -944,14 +1013,14 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
     });
 
     it('returns pre_market just after midnight on a trading day', async () => {
-      upstream.use(mustNotFetch);
+      upstream.use(fundMetadataOnly);
       clock.set('2026-11-05T16:30:00.000Z'); // Friday 00:30
       const body = await get(app(), '110020');
       expect(body.items).toEqual([{ code: '110020', status: 'pre_market', estimate: null }]);
     });
 
     it('returns holiday on a weekend', async () => {
-      upstream.use(mustNotFetch);
+      upstream.use(fundMetadataOnly);
       clock.set('2026-11-07T02:00:00.000Z'); // Saturday 10:00
       const body = await get(app(), '110020');
       expect(body.marketStatus).toBe('holiday');
@@ -959,7 +1028,7 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
     });
 
     it('returns holiday on a weekday market holiday', async () => {
-      upstream.use(mustNotFetch);
+      upstream.use(fundMetadataOnly);
       clock.set('2026-10-01T02:00:00.000Z'); // National Day, Thursday 10:00
       const body = await get(
         app({ tradingCalendar: new ChineseTradingCalendar(['2026-10-01'], [2026]) }),

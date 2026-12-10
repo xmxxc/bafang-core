@@ -12,6 +12,7 @@ import {
 } from '../../src/trading-calendar';
 import { importHolidays } from '../../src/trading-calendar/holidays';
 import cn2026 from '../../data/holidays/2026.json';
+import qdiiQuote from '../fixtures/upstream/qdii/valuation-017641.json';
 import type { EmailLoginResponse } from '../../src/routes/auth';
 import {
   eastmoneySamples,
@@ -148,6 +149,86 @@ describe('今日收益与持仓汇总（HTTP）', () => {
     const summary = await app.request('/v1/positions/summary', { headers });
     expect(summary.status).toBe(200);
     expect(await summary.json()).toMatchObject({ todayGain: null });
+  });
+
+  it('uses a QDII quote only for the same Shanghai date and official base date', async () => {
+    now = new Date('2026-12-10T15:30:00Z');
+    let officialDate = '2026-12-08';
+    app = makeApp(
+      (url) => {
+        if (url.hostname === 'api.fund.eastmoney.com')
+          return JSON.stringify({
+            ErrCode: 0,
+            Data: { LSJZList: [{ FSRQ: officialDate, DWJZ: '2.0000' }] },
+          });
+        if (url.hostname === 'fundmobapi.eastmoney.com')
+          return JSON.stringify({
+            ErrCode: 0,
+            Datas: { FCODE: '017641', SHORTNAME: '摩根标普500人民币A', FTYPE: 'QDII-指数' },
+          });
+        return replay(url);
+      },
+      {
+        qdiiValuationProvider: async () => ({
+          ...qdiiQuote,
+          time: new Date(now.getTime() - 30_000).toISOString(),
+        }),
+      },
+    );
+    const headers = await login();
+    const [channel] = await channels(headers);
+    const position = await create(headers, channel!.id, '017641', '10', '20');
+    expect(position).toMatchObject({ navDate: '2026-12-08', todayGainStatus: 'unavailable' });
+
+    async function expectQuote(shanghaiDate: string) {
+      const response = await app.request('/v1/funds/estimates?codes=017641');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        items: [
+          {
+            status: 'estimated',
+            qdii: {
+              valuationNavDate: '2026-12-10',
+              expectedBaseNavDate: '2026-12-09',
+              shanghaiDate,
+            },
+            estimate: { changePercent: 2 },
+          },
+        ],
+      });
+    }
+    async function readPosition() {
+      const response = await app.request(`/v1/positions/${position.id}`, { headers });
+      expect(response.status).toBe(200);
+      return response.json();
+    }
+
+    officialDate = '2026-12-09';
+    await expectQuote('2026-12-10');
+    // The ordinary NAV cache still has December 8, with the same unit NAV as December 9.
+    expect(await readPosition()).toMatchObject({
+      navDate: '2026-12-08',
+      todayGainDate: '2026-12-10',
+      todayGainStatus: 'unavailable',
+      todayGain: null,
+      todayGainRate: null,
+    });
+    now = new Date('2026-12-10T15:36:00Z');
+    expect(await readPosition()).toMatchObject({
+      navDate: '2026-12-09',
+      todayGainDate: '2026-12-10',
+      todayGainStatus: 'estimated',
+      todayGain: '0.40',
+      todayGainRate: '0.0200',
+    });
+    now = new Date('2026-12-11T00:30:00+08:00');
+    await expectQuote('2026-12-11');
+    expect(await readPosition()).toMatchObject({
+      todayGainDate: '2026-12-11',
+      todayGainStatus: 'unavailable',
+      todayGain: null,
+      todayGainRate: null,
+    });
   });
 
   it('returns estimated gain and rate before today’s NAV is published', async () => {

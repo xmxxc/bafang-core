@@ -9,6 +9,7 @@ import { fetchThsIntraday } from './ths';
 import { fetchThsQuote } from './ths';
 import type { Quote } from './quote';
 import { formatNav } from './estimate-sources';
+import type { QdiiEstimateDetails } from './qdii-estimates';
 import { UpstreamError } from './upstream';
 
 export interface Calculation {
@@ -27,7 +28,7 @@ export interface CalculatedSource extends SourceEstimate {
    */
   fetchedQuoteSources: ('tencent' | 'ths')[];
 }
-export interface IntradayEstimate {
+export interface IntradayEstimate extends Partial<QdiiEstimateDetails> {
   code: string;
   tradeDate: string;
   status: 'estimated' | 'unavailable' | 'pre_market' | 'holiday';

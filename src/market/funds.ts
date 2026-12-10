@@ -1,6 +1,7 @@
 import { shanghaiDate, type Clock } from '../clock';
 import { DailyCache } from './daily-cache';
 import { fetchFundBaseInfo, searchFunds } from './eastmoney';
+import { qdiiMetadata, VERIFIED_QDII_CODE, type QdiiMetadata } from './qdii-metadata';
 import type { UpstreamFetcher } from './upstream';
 
 export type FundCategory = 'domestic' | 'qdii' | 'etf_feeder';
@@ -13,6 +14,7 @@ export interface FundSummary {
 }
 
 export interface FundDetail extends FundSummary {
+  qdii?: QdiiMetadata;
   settlement: {
     tPlusN: number;
     source: 'upstream' | 'category_default';
@@ -56,12 +58,14 @@ export function createFundService(deps: { upstream: UpstreamFetcher; clock: Cloc
     async get(code) {
       const info = await fetchFundBaseInfo(deps.upstream, code);
       if (!info) return null;
-      const category = classifyFund(info.name, info.type);
+      const category =
+        info.code === VERIFIED_QDII_CODE ? 'qdii' : classifyFund(info.name, info.type);
       return {
         code: info.code,
         name: info.name,
         category,
         type: info.type,
+        ...(category === 'qdii' ? { qdii: qdiiMetadata(info.code) } : {}),
         settlement:
           info.confirmDays === null
             ? { tPlusN: DEFAULT_T_PLUS_N[category], source: 'category_default' }

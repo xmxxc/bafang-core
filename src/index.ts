@@ -31,6 +31,7 @@ const app = createApp({
   qrTicketTtlMs: config.WECHAT_QR_TTL_SECONDS * 1000,
   bindCodeSecret: config.BIND_CODE_SECRET,
   accessTokenEncryptionKey: config.ACCESS_TOKEN_ENCRYPTION_KEY,
+  qdiiValuationUrl: config.QDII_VALUATION_URL,
   tradingCalendar,
   hkTradingCalendar: await loadHongKongTradingCalendar(pool),
 });

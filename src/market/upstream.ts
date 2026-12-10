@@ -2,6 +2,7 @@
  * 统一上游抓取适配器：行情模块访问任何上游都经过这里。
  * 它负责请求头（含 Referer）、超时、重试与响应编码；测试时整体替换为录制样本。
  */
+import { setTimeout as delay } from 'node:timers/promises';
 
 export interface UpstreamRequest {
   url: string;
@@ -12,6 +13,9 @@ export interface UpstreamRequest {
   encoding?: string;
   /** 可选的整次查询截止时刻，与 performance.now() 使用同一时间基准。 */
   deadline?: number;
+  signal?: AbortSignal;
+  redirect?: RequestInit['redirect'];
+  maxBodyBytes?: number;
 }
 
 /** 行情模块实际使用的上游。健康检查按这些名字报告最近一次成功的时间。 */
@@ -51,10 +55,10 @@ export class UpstreamError extends Error {
 }
 
 /** 同时中止网络 I/O 和结束调用方的等待，包括忽略中止信号的传输或响应体。 */
-async function fetchWithin(
+export async function fetchWithin<T>(
   ms: number,
-  fetchText: (signal: AbortSignal) => Promise<string>,
-): Promise<string> {
+  load: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const timeout = () => new UpstreamError('timeout', 'upstream request timed out');
   if (ms <= 0) throw timeout();
   const controller = new AbortController();
@@ -63,7 +67,7 @@ async function fetchWithin(
     timer = setTimeout(() => reject(timeout()), Math.ceil(ms));
   });
   try {
-    return await Promise.race([expired, fetchText(controller.signal)]);
+    return await Promise.race([expired, load(controller.signal)]);
   } catch (error) {
     // A non-success HTTP status can arrive before its response body finishes streaming.
     controller.abort(error);
@@ -111,19 +115,24 @@ export class HttpUpstreamFetcher implements UpstreamFetcher {
     const deadline = request.deadline ?? Infinity;
     let lastError: UpstreamError | undefined;
     for (let attempt = 0; attempt <= this.retries; attempt++) {
-      if (attempt > 0) {
-        const delay = this.retryDelayMs * attempt;
-        if (performance.now() + delay >= deadline) break;
-        await new Promise((resolve) => setTimeout(resolve, delay));
-      }
       try {
+        if (attempt > 0) {
+          const backoff = this.retryDelayMs * attempt;
+          if (performance.now() + backoff >= deadline) break;
+          if (request.signal) await delay(backoff, undefined, { signal: request.signal });
+          else await new Promise((resolve) => setTimeout(resolve, backoff));
+        }
+        request.signal?.throwIfAborted();
         const remaining = deadline - performance.now();
         return await fetchWithin(Math.min(this.timeoutMs, remaining), (signal) =>
-          this.fetchOnce(request, signal),
+          this.fetchOnce(
+            request,
+            request.signal ? AbortSignal.any([signal, request.signal]) : signal,
+          ),
         );
       } catch (error) {
         lastError = toUpstreamError(error);
-        if (!lastError.retryable) break;
+        if (request.signal?.aborted || !lastError.retryable) break;
       }
     }
     throw lastError ?? new UpstreamError('network', 'upstream request failed');
@@ -138,6 +147,7 @@ export class HttpUpstreamFetcher implements UpstreamFetcher {
         ...request.headers,
       },
       signal,
+      redirect: request.redirect,
     });
     signal.throwIfAborted();
     if (!response.ok) {
@@ -147,7 +157,7 @@ export class HttpUpstreamFetcher implements UpstreamFetcher {
         response.status,
       );
     }
-    const bytes = await response.arrayBuffer();
+    const bytes = await readBody(response, request.maxBodyBytes);
     signal.throwIfAborted();
     const encoding = request.encoding ?? charsetOf(response.headers.get('content-type')) ?? 'utf-8';
     const text = decode(bytes, encoding);
@@ -158,12 +168,35 @@ export class HttpUpstreamFetcher implements UpstreamFetcher {
   }
 }
 
+async function readBody(
+  response: Response,
+  limit?: number,
+): Promise<ArrayBuffer | Uint8Array<ArrayBuffer>> {
+  if (limit === undefined) return response.arrayBuffer();
+  const reader = response.body?.getReader();
+  if (!reader) return new ArrayBuffer(0);
+  const bytes = new Uint8Array(limit);
+  let offset = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return bytes.subarray(0, offset);
+      if (offset + value.byteLength > limit)
+        throw new UpstreamError('bad_response', 'upstream body exceeded size limit');
+      bytes.set(value, offset);
+      offset += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function charsetOf(contentType: string | null): string | undefined {
   const match = contentType?.match(/charset=([^;]+)/i);
   return match?.[1]?.trim().replace(/^"|"$/g, '');
 }
 
-function decode(bytes: ArrayBuffer, encoding: string): string {
+function decode(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>, encoding: string): string {
   try {
     return new TextDecoder(encoding).decode(bytes);
   } catch {

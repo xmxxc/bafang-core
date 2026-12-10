@@ -36,6 +36,8 @@
 | `fund_holdings`           | `code`。返回最近可用季报的重仓股及行情。                        |
 | `market_indices`          | 无参数。返回 Core 覆盖的指数和行情状态。                        |
 
+`fund_estimates` 的每个 QDII 基金条目附有自身的 `qdii` 基准判据、`latestNav` 正式净值及 `unavailableReason`。`fund_estimates_intraday` 也附这些字段，QDII 的点列为空。展示正式净值时使用 `latestNav.navDate` 标注日期。[QDII 判据与数据源说明](qdii-estimates.md)
+
 ## 写入工具
 
 每次新操作生成一个 `requestId`，例如 UUID。取值长度为 1–128，只能使用字母、数字、点、下划线、冒号和连字符。网络中断后使用同一 PAT、工具名、`requestId` 和参数重试，服务会返回首先提交的结果。JSON 对象字段顺序可以变动。复用已提交的键执行其他操作或更改参数会返回 `request_id_conflict`。业务写入、重试结果和成功审计一起提交，事务失败时可以重试。重试记录随所属令牌清理。
