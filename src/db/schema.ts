@@ -53,6 +53,19 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** 用户的自选基金，与持仓独立。 */
+export const watchlistItems = pgTable(
+  'watchlist_items',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    fundCode: text('fund_code').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.fundCode] })],
+);
+
 /**
  * 用户证明自己身份的一种途径（微信、邮箱、GitHub）。类型与外部标识的组合全局唯一，
  * 每个用户每种类型最多一个。

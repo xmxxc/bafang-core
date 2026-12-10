@@ -11,6 +11,7 @@ import {
   loginMethods,
   sessions,
   users,
+  watchlistItems,
 } from '../db/schema';
 import { userHasPositions as queryUserHasPositions } from '../positions/service';
 import type { ErrorCode } from '../errors';
@@ -241,6 +242,13 @@ export function createAuthService(deps: {
     if (!locked.has(target.userId) || (await hasPositions(tx, target.userId))) {
       throw new AuthError('login_method_conflict', '该登录方式已属于有持仓的其他用户', 409);
     }
+    // 用户锁阻止并发自选写入；重复基金保留当前用户原有记录。
+    await tx.execute(sql`
+      INSERT INTO ${watchlistItems} (user_id, fund_code, created_at)
+      SELECT ${currentUserId}, fund_code, created_at FROM ${watchlistItems}
+      WHERE user_id = ${target.userId}
+      ON CONFLICT (user_id, fund_code) DO NOTHING
+    `);
     await tx
       .update(loginMethods)
       .set({ userId: currentUserId })
