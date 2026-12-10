@@ -17,7 +17,7 @@ const unavailableFund = '900103';
 const closedFund = '900104';
 
 function syntheticMarket(
-  navs: (code: string) => readonly [string, string][] | UpstreamError,
+  navs: (code: string, startDate: string | null) => readonly [string, string][] | UpstreamError,
 ): Replay {
   return (url) => {
     if (url.hostname === 'fundmobapi.eastmoney.com') {
@@ -36,13 +36,14 @@ function syntheticMarket(
       });
     }
     if (url.hostname === 'api.fund.eastmoney.com') {
-      const points = navs(url.searchParams.get('fundCode')!);
+      const startDate = url.searchParams.get('startDate');
+      const points = navs(url.searchParams.get('fundCode')!, startDate);
       if (points instanceof UpstreamError) return points;
       return JSON.stringify({
         ErrCode: 0,
         Data: {
           LSJZList: points
-            .filter(([date]) => date >= (url.searchParams.get('startDate') ?? ''))
+            .filter(([date]) => date >= (startDate ?? ''))
             .slice(0, Number(url.searchParams.get('pageSize')))
             .map(([date, value]) => ({ FSRQ: date, DWJZ: value })),
         },
@@ -495,6 +496,72 @@ describe('MCP ledger tools', () => {
     });
     expect(JSON.stringify(missing)).not.toContain('900199');
   });
+
+  it.each([
+    {
+      scenario: 'empty latest with recent history',
+      applicationDate: '2026-11-05',
+      emptyLatest: true,
+    },
+    {
+      scenario: 'a match only in one-year history',
+      applicationDate: '2026-07-01',
+      emptyLatest: false,
+    },
+  ])(
+    'reports the exact NAV available to settlement for $scenario',
+    async ({ applicationDate, emptyLatest }) => {
+      now = new Date('2026-11-10T13:50:00Z');
+      upstream.use(
+        syntheticMarket((_code, startDate) =>
+          emptyLatest && startDate === null
+            ? []
+            : [
+                ['2026-11-10', '2.1000'],
+                [applicationDate, '2.0000'],
+              ],
+        ),
+      );
+      const owner = await account('Historical NAV settlement');
+      const positionId = await position(owner);
+      const created = await result(owner.token, 'trade_record', {
+        requestId: 'historical-buy',
+        positionId,
+        trade: {
+          type: 'buy',
+          amount: '10',
+          feeRate: '0',
+          submittedDate: applicationDate,
+          beforeCutoff: true,
+        },
+      });
+      expect(created.structuredContent).toMatchObject({ status: 'pending', applicationDate });
+
+      const list = async () =>
+        (await result(owner.token, 'trades_list', { positionId })).structuredContent;
+      expect(await list()).toMatchObject({
+        settlementSchedule: { rounds: ['21:45', '22:10'] },
+        items: [
+          {
+            status: 'pending',
+            settlement: {
+              state: 'awaiting_confirmation',
+              navDate: applicationDate,
+              currentCheckpoint: '2026-11-10T21:45:00+08:00',
+              nextCheckpoint: '2026-11-10T22:10:00+08:00',
+            },
+          },
+        ],
+      });
+
+      expect(await app.runSettlement()).toMatchObject({ confirmed: 1, failed: 0 });
+      expect(await list()).toMatchObject({
+        items: [
+          { status: 'confirmed', confirmedNav: '2.0000', settlement: { state: 'confirmed' } },
+        ],
+      });
+    },
+  );
 
   it('shows eligible checkpoints and NAV evidence, then the stored confirmation without changing a write replay', async () => {
     now = new Date('2026-11-05T02:00:00Z');

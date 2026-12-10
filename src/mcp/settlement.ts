@@ -4,9 +4,13 @@ import { shanghaiDate, shanghaiMinutesOfDay, type Clock } from '../clock';
 import type { Db } from '../db';
 import { positions } from '../db/schema';
 import { parseFixed } from '../fixed-point';
-import type { LatestNav, NavPoint, NavService } from '../market/nav';
+import type { NavRange, NavService } from '../market/nav';
 import { UpstreamError } from '../market/upstream';
-import { DEFAULT_SETTLEMENT_RUN_MINUTES, formatSettlementRound } from '../positions/settlement';
+import {
+  DEFAULT_SETTLEMENT_RUN_MINUTES,
+  findNav,
+  formatSettlementRound,
+} from '../positions/settlement';
 import type { TradeView } from '../positions/trades';
 import type { TradingCalendar } from '../trading-calendar';
 
@@ -44,13 +48,14 @@ function nextCheckpoint(
   return null;
 }
 
-function oncePerFund<T>(load: (code: string) => Promise<T>) {
+function memoizeNavRead<Args extends string[], T>(load: (...args: Args) => Promise<T>) {
   const reads = new Map<string, Promise<T>>();
-  return (code: string) => {
-    const existing = reads.get(code);
+  return (...args: Args) => {
+    const key = args.join(':');
+    const existing = reads.get(key);
     if (existing) return existing;
-    const read = load(code);
-    reads.set(code, read);
+    const read = load(...args);
+    reads.set(key, read);
     return read;
   };
 }
@@ -61,18 +66,18 @@ function navIsUsable(unitNav: string) {
 }
 
 async function observeNav(
+  nav: Pick<NavService, 'latest' | 'history'>,
+  fundCode: string,
   date: string,
-  latest: Promise<LatestNav | null>,
-  history: () => Promise<NavPoint[] | null>,
 ): Promise<SettlementState> {
   try {
-    const point = await latest;
-    if (!point) return 'waiting_nav';
-    if (!isoDate.safeParse(point.navDate).success || !navIsUsable(point.unitNav)) return 'unknown';
-    if (point.navDate < date) return 'waiting_nav';
-    if (point.navDate === date) return 'awaiting_confirmation';
-    const exact = (await history())?.find((row) => row.date === date);
-    return exact && navIsUsable(exact.unitNav) ? 'awaiting_confirmation' : 'unknown';
+    const exact = await findNav(nav, fundCode, date);
+    if (exact) return navIsUsable(exact.unitNav) ? 'awaiting_confirmation' : 'unknown';
+    const latest = await nav.latest(fundCode);
+    if (!latest) return 'waiting_nav';
+    if (!isoDate.safeParse(latest.navDate).success || !navIsUsable(latest.unitNav))
+      return 'unknown';
+    return latest.navDate < date ? 'waiting_nav' : 'unknown';
   } catch (error) {
     if (error instanceof UpstreamError) return 'unknown';
     throw error;
@@ -100,8 +105,10 @@ export function createTradeReconciliation({
     const currentRound = calendar.isTradingDay(now)
       ? rounds.filter((round) => round <= minutes).at(-1)
       : undefined;
-    const latest = oncePerFund((code) => nav.latest(code, now));
-    const history = oncePerFund((code) => nav.history(code, '1m', now));
+    const requestNav = {
+      latest: memoizeNavRead((code: string) => nav.latest(code, now)),
+      history: memoizeNavRead((code: string, range: NavRange) => nav.history(code, range, now)),
+    };
 
     const due = items.filter(
       (trade) =>
@@ -142,7 +149,7 @@ export function createTradeReconciliation({
               state = 'waiting_switch_proceeds';
             else
               state = fundCode
-                ? await observeNav(trade.applicationDate, latest(fundCode), () => history(fundCode))
+                ? await observeNav(requestNav, fundCode, trade.applicationDate)
                 : 'unknown';
           }
           return {
