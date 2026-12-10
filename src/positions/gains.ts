@@ -111,7 +111,7 @@ export function createPositionGains(deps: {
           const estimateItem = estimates.get(item.fundCode);
           const estimate = estimateItem?.estimate;
           const qdii = estimateItem?.qdii;
-          // The portfolio's Shanghai «today» may already be the next day in New York.
+          // Shanghai can already be on the next date while the same New York session is open.
           const sameNavPeriod =
             !qdii ||
             (qdii.valuationNavDate === today &&

@@ -3,7 +3,8 @@ import { NEW_YORK } from '../trading-calendar/us-equities';
 
 export const QdiiMetadataSchema = z.object({
   mappingStatus: z.enum(['verified', 'unknown']),
-  benchmark: z.enum(['sp500']).nullable(),
+  benchmark: z.enum(['sp500']).nullable().describe('用于识别市场和交易时段的单一跟踪标的'),
+  performanceBenchmark: z.string().optional().describe('基金管理人披露的业绩比较基准'),
   benchmarkMarket: z.enum(['us_equities']).nullable(),
   benchmarkTimeZone: z.enum([NEW_YORK]).nullable(),
   shareCurrency: z.enum(['CNY']).nullable(),
@@ -27,6 +28,7 @@ export function qdiiMetadata(code: string): QdiiMetadata {
   return {
     mappingStatus: 'verified',
     benchmark: 'sp500',
+    performanceBenchmark: '标普500指数收益率（经汇率调整后）×95% + 银行活期存款利率（税后）×5%',
     benchmarkMarket: 'us_equities',
     benchmarkTimeZone: NEW_YORK,
     shareCurrency: 'CNY',

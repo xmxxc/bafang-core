@@ -14,6 +14,21 @@ const EnvSchema = z.object({
   PORT: z.coerce.number().int().default(3000),
   /** 上海时间的交易确认轮次，逗号分隔，例如 21:30,22:30,23:30。 */
   SETTLEMENT_ROUNDS: z.string().default(DEFAULT_SETTLEMENT_ROUNDS),
+  /** 运维指定的人民币 QDII 份额估值 HTTPS 端点。 */
+  QDII_VALUATION_URL: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => value || undefined)
+    .pipe(
+      z
+        .url({ protocol: /^https$/ })
+        .transform((value) => new URL(value))
+        .refine((url) => !url.username && !url.password && !/[?#]/.test(url.href), {
+          message: 'QDII_VALUATION_URL 不接受凭据、查询参数或片段',
+        })
+        .optional(),
+    ),
   /** 运行环境。不设默认值：只有明确等于 development/test 时才允许用开发发信。 */
   NODE_ENV: z.string().optional(),
   /** 发信方式：`dev-log` 表示开发模式假发信（显式开启，只打印到日志）。 */

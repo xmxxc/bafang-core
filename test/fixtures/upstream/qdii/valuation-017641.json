@@ -1,0 +1,17 @@
+{
+  "code": "017641",
+  "benchmark": "sp500",
+  "currency": "CNY",
+  "tradeDate": "2026-12-10",
+  "navDate": "2026-12-10",
+  "time": "2026-12-10T16:29:30Z",
+  "sourceName": "QDII acceptance fixture",
+  "value": "2.0400",
+  "base": { "date": "2026-12-09", "unitNav": "2.0000" },
+  "fx": {
+    "pair": "USD/CNY",
+    "source": "pboc_central_parity",
+    "base": { "date": "2026-12-09", "rate": "7.0000", "publishedAt": "2026-12-09T01:15:00Z" },
+    "current": { "date": "2026-12-10", "rate": "7.0500", "publishedAt": "2026-12-10T01:15:00Z" }
+  }
+}

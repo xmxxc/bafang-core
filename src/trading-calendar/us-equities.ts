@@ -1,6 +1,5 @@
-// Common NYSE and Nasdaq regular equity sessions. Coverage is explicit by year.
+// NYSE regular equity sessions. Coverage is explicit by year.
 // https://www.nyse.com/trade/hours-calendars
-// https://www.nasdaq.com/market-activity/stock-market-holiday-schedule
 const schedules = new Map([
   [
     '2026',
@@ -18,6 +17,42 @@ const schedules = new Map([
         '12-25',
       ]),
       earlyCloses: new Set(['11-27', '12-24']),
+    },
+  ],
+  [
+    '2027',
+    {
+      holidays: new Set([
+        '01-01',
+        '01-18',
+        '02-15',
+        '03-26',
+        '05-31',
+        '06-18',
+        '07-05',
+        '09-06',
+        '11-25',
+        '12-24',
+      ]),
+      earlyCloses: new Set(['11-26']),
+    },
+  ],
+  [
+    '2028',
+    {
+      // New Year's Day falls on Saturday. NYSE observes no weekday closure for it.
+      holidays: new Set([
+        '01-17',
+        '02-21',
+        '04-14',
+        '05-29',
+        '06-19',
+        '07-04',
+        '09-04',
+        '11-23',
+        '12-25',
+      ]),
+      earlyCloses: new Set(['07-03', '11-24']),
     },
   ],
 ]);

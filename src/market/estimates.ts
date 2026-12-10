@@ -126,6 +126,8 @@ export function createEstimateService(deps: EstimateServiceDeps): EstimateServic
     try {
       const fund = await deps.funds.get(code);
       if (!fund || fund.code !== code) return null;
+      const type = fund.type?.trim();
+      if (fund.category !== 'qdii' && (!type || /^(?:-+|未知(?:类型)?)$/.test(type))) return null;
       fundCache.set(today, code, fund);
       return fund;
     } catch (error) {

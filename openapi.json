@@ -484,7 +484,12 @@
             "enum": [
               "sp500",
               null
-            ]
+            ],
+            "description": "用于识别市场和交易时段的单一跟踪标的"
+          },
+          "performanceBenchmark": {
+            "type": "string",
+            "description": "基金管理人披露的业绩比较基准"
           },
           "benchmarkMarket": {
             "type": [
@@ -829,7 +834,12 @@
                     "enum": [
                       "sp500",
                       null
-                    ]
+                    ],
+                    "description": "用于识别市场和交易时段的单一跟踪标的"
+                  },
+                  "performanceBenchmark": {
+                    "type": "string",
+                    "description": "基金管理人披露的业绩比较基准"
                   },
                   "benchmarkMarket": {
                     "type": [

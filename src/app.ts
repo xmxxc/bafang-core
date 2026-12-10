@@ -54,6 +54,7 @@ import { createHoldingsService } from './market/holdings';
 import { createNavService } from './market/nav';
 import { createEstimateService } from './market/estimates';
 import type { QdiiValuationProvider } from './market/qdii-estimates';
+import { createHttpQdiiValuationProvider } from './market/qdii-upstream';
 import { marketStatus } from './market/status';
 import { createIndexService } from './market/indices';
 import { registerMcp } from './mcp';
@@ -169,6 +170,8 @@ export interface AppDeps {
   upstream?: UpstreamFetcher;
   /** 可选的可信人民币 QDII 份额估值适配器。 */
   qdiiValuationProvider?: QdiiValuationProvider;
+  /** 从服务启动配置读取的可信报价端点。 */
+  qdiiValuationUrl?: URL;
   /** 一次重仓股查询全部上游调用的共同期限（毫秒），默认 45 秒；测试用短期限。 */
   holdingsDeadlineMs?: number;
 }
@@ -315,7 +318,11 @@ export function createApp(deps: AppDeps = {}): App {
     nav,
     funds,
     holdings,
-    qdiiValuationProvider: deps.qdiiValuationProvider,
+    qdiiValuationProvider:
+      deps.qdiiValuationProvider ??
+      (deps.qdiiValuationUrl
+        ? createHttpQdiiValuationProvider(upstream, deps.qdiiValuationUrl)
+        : undefined),
   });
   const positions = resolved.database
     ? createPositionService({

@@ -733,7 +733,13 @@ describe('GET /v1/funds/estimates over in-process HTTP against a real PostgreSQL
           return replay(url);
         });
         expect((await get(app(), '000001')).items).toEqual([
-          { code: '000001', status: 'unavailable', estimate: null },
+          {
+            code: '000001',
+            status: 'unavailable',
+            estimate: null,
+            latestNav: { navDate: '2026-11-05', unitNav: '1.0000' },
+            unavailableReason: 'fund_metadata_unavailable',
+          },
         ]);
       },
     );

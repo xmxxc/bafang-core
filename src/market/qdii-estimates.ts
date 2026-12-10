@@ -133,11 +133,12 @@ export function createQdiiEstimates(deps: {
   async function latestOfficial(
     code: string,
     now: Date,
+    options?: { fresh: true },
   ): Promise<
     { nav: NonNullable<QdiiEstimateDetails['latestNav']> } | { reason: UnavailableReason }
   > {
     try {
-      const nav = await deps.nav.latest(code, now, { fresh: true });
+      const nav = await deps.nav.latest(code, now, options);
       if (!nav) return { reason: 'official_nav_missing' };
       const unitNav = decimal.safeParse(nav.unitNav).success ? formatNav(nav.unitNav) : null;
       if (
@@ -150,7 +151,7 @@ export function createQdiiEstimates(deps: {
       return { nav: { navDate: nav.navDate, unitNav } };
     } catch (error) {
       if (!(error instanceof UpstreamError)) throw error;
-      console.warn('[bafang-core] QDII official NAV unavailable', code, error.kind);
+      console.warn('[bafang-core] estimate official NAV unavailable', code, error.kind);
       return { reason: 'official_nav_upstream_error' };
     }
   }
@@ -182,7 +183,7 @@ export function createQdiiEstimates(deps: {
     const quote =
       reason === null && benchmarkTradeDate ? await getQuote(code, benchmarkTradeDate, asOf) : null;
     // Read after the quote, including for a closing point. A newly published NAV must supersede it.
-    const official = await latestOfficial(code, asOf);
+    const official = await latestOfficial(code, asOf, { fresh: true });
     const latestNav = 'nav' in official ? official.nav : null;
     if (quote && 'observedAt' in quote) qdii.observedAt = quote.observedAt.toISOString();
     function result(unavailableReason: UnavailableReason | null, estimate: Estimate | null = null) {

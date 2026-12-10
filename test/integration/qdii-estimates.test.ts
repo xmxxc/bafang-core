@@ -28,7 +28,7 @@ function appAt(
   provider?: AppDeps['qdiiValuationProvider'],
   navDate: string | (() => string) | null = quote.base.date,
   calendar = new ChineseTradingCalendar(['2026-10-01'], [2026]),
-  metadataAvailable = true,
+  missingMetadata: readonly string[] = [],
 ) {
   return createApp({
     clock: { now: () => new Date(typeof now === 'function' ? now() : now) },
@@ -42,14 +42,17 @@ function appAt(
         });
       }
       if (url.hostname === 'fundmobapi.eastmoney.com') {
-        if (!metadataAvailable) return new UpstreamError('timeout', 'synthetic metadata outage');
-        const FCODE = url.searchParams.get('FCODE');
+        const FCODE = url.searchParams.get('FCODE') ?? '';
+        if (missingMetadata.includes(FCODE))
+          return new UpstreamError('http_status', 'fixture metadata outage', 503);
         const names: Record<string, [string, string]> = {
           '017641': ['摩根标普500指数(QDII)人民币A', 'QDII-指数'],
           '003629': ['摩根全球多元配置(QDII-FOF)人民币A', 'QDII-混合'],
           '000001': ['合成境内基金', '混合型-灵活'],
+          '508001': ['合成境内 REIT', 'REITs'],
+          '999998': ['合成基金资料不完整', '未知类型'],
         };
-        const [SHORTNAME, FTYPE] = names[FCODE ?? ''] ?? [];
+        const [SHORTNAME, FTYPE] = names[FCODE] ?? [];
         return JSON.stringify({
           ErrCode: 0,
           Datas: SHORTNAME ? { FCODE, SHORTNAME, FTYPE } : null,
@@ -276,24 +279,51 @@ it('does not skip an intervening U.S. session with an unverified fund NAV date',
   });
 });
 
-it('reports a metadata outage without interpreting the fund by the Shanghai market status', async () => {
-  const app = appAt('2026-11-10T16:10:00Z', undefined, '2026-11-09', undefined, false);
-  expect(await batch(app, '003629')).toMatchObject({
-    marketStatus: 'pre_market',
+it('keeps Friday New York / Saturday Shanghai funds unclassified when metadata is missing', async () => {
+  const app = appAt('2026-12-11T16:50:00Z', undefined, '2026-12-10', undefined, ['021277']);
+  const unknown = {
+    status: 'unavailable',
+    unavailableReason: 'fund_metadata_unavailable',
+    latestNav: { navDate: '2026-12-10', unitNav: '2.0000' },
+  };
+  expect(await batch(app, '021277,018147,999998,000001,508001')).toEqual({
+    marketStatus: 'holiday',
+    time: '2026-12-11T16:50:00.000Z',
     items: [
-      {
-        code: '003629',
-        status: 'unavailable',
-        estimate: null,
-        unavailableReason: 'fund_metadata_unavailable',
-        latestNav: { navDate: '2026-11-09', unitNav: '2.0000' },
-      },
+      { code: '021277', estimate: null, ...unknown },
+      { code: '018147', estimate: null, ...unknown },
+      { code: '999998', estimate: null, ...unknown },
+      { code: '000001', status: 'holiday', estimate: null },
+      { code: '508001', status: 'holiday', estimate: null },
     ],
   });
+  const intraday = await app.request('/v1/funds/021277/estimates/intraday');
+  expect(intraday.status).toBe(200);
+  expect(await intraday.json()).toMatchObject({ ...unknown, points: [], tradeDate: '2026-12-12' });
+});
+
+it('preserves a verified cached NAV during an upstream outage with missing classification', async () => {
+  let navAvailable = true;
+  const app = appAt('2026-12-11T16:50:00Z', undefined, () => {
+    if (!navAvailable) throw new UpstreamError('http_status', 'fixture NAV outage', 503);
+    return '2026-12-10';
+  });
+  const nav = await app.request('/v1/funds/018147/nav');
+  expect(nav.status).toBe(200);
+  navAvailable = false;
+  expect((await batch(app, '018147')).items).toEqual([
+    {
+      code: '018147',
+      estimate: null,
+      status: 'unavailable',
+      unavailableReason: 'fund_metadata_unavailable',
+      latestNav: { navDate: '2026-12-10', unitNav: '2.0000' },
+    },
+  ]);
 });
 
 it.each([
-  ['2027-01-05T15:32:00Z', '2027-01-04'],
+  ['2029-01-02T15:32:00Z', '2028-12-29'],
   ['2026-01-02T15:32:00Z', '2025-12-31'],
 ])(
   'fails closed for an uncovered current or previous foreign session at %s',
@@ -307,6 +337,43 @@ it.each([
     });
   },
 );
+
+it.each([
+  ['2027-01-04T15:32:00Z', '2027-01-04', '2026-12-31'],
+  ['2027-12-31T15:32:00Z', '2027-12-31', '2027-12-30'],
+  ['2028-01-03T15:32:00Z', '2028-01-03', '2027-12-31'],
+])('keeps the verified sessions on both sides of New Year at %s', async (now, date, previous) => {
+  const app = appAt(now, undefined, previous, new ChineseTradingCalendar([], [2026, 2027, 2028]));
+  expect((await batch(app)).items[0]).toMatchObject({
+    status: 'unavailable',
+    unavailableReason: 'valuation_source_unconfigured',
+    qdii: {
+      benchmarkMarketStatus: 'trading',
+      benchmarkTradeDate: date,
+      previousBenchmarkTradeDate: previous,
+    },
+  });
+});
+
+it('accepts the July 3, 2028 half-day close and rejects an intraday point after it becomes stale', async () => {
+  const now = '2028-07-03T17:01:00Z';
+  const closing = quoteOn('2028-07-03', '2028-06-30', '2028-07-03T17:00:00Z');
+  const calendar = new ChineseTradingCalendar([], [2028]);
+  expect(
+    (await batch(appAt(now, async () => closing, '2028-06-30', calendar))).items[0],
+  ).toMatchObject({
+    status: 'estimated',
+    qdii: { benchmarkMarketStatus: 'closed', expectedBaseNavDate: '2028-06-30' },
+  });
+  const intraday = { ...closing, time: '2028-07-03T16:59:59Z' };
+  expect(
+    (await batch(appAt(now, async () => intraday, '2028-06-30', calendar))).items[0],
+  ).toMatchObject({
+    status: 'unavailable',
+    unavailableReason: 'valuation_quote_time_invalid',
+    qdii: { benchmarkMarketStatus: 'closed' },
+  });
+});
 
 it('does not infer a Chinese trading day when Shanghai calendar coverage is missing', async () => {
   const app = appAt('2026-11-10T15:32:00Z', undefined, '2026-11-09', new ChineseTradingCalendar());
@@ -445,7 +512,11 @@ it('exposes share metadata on fund detail and NAV fallback on the intraday endpo
   expect(detail.status).toBe(200);
   expect(await detail.json()).toMatchObject({
     category: 'qdii',
-    qdii: { benchmark: 'sp500', shareCurrency: 'CNY' },
+    qdii: {
+      benchmark: 'sp500',
+      performanceBenchmark: '标普500指数收益率（经汇率调整后）×95% + 银行活期存款利率（税后）×5%',
+      shareCurrency: 'CNY',
+    },
   });
   const intraday = await app.request('/v1/funds/017641/estimates/intraday');
   expect(intraday.status).toBe(200);
