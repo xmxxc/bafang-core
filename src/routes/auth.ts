@@ -82,9 +82,14 @@ const WeChatLoginResponseSchema = z
 
 export type WeChatLoginResponse = z.infer<typeof WeChatLoginResponseSchema>;
 
+const UserProfileSchema = UserSummarySchema.extend({
+  nickname: z.string().nullable().openapi({ description: '用户昵称，未设置时为 null' }),
+  nicknamePromptPending: z.boolean().openapi({ description: '用户尚未设置或跳过昵称' }),
+}).openapi('UserProfile');
+
 const MeResponseSchema = z
   .object({
-    user: UserSummarySchema,
+    user: UserProfileSchema,
     loginMethods: z.array(LoginMethodSchema),
     channels: z.array(ChannelSchema),
   })
@@ -94,6 +99,29 @@ export type EmailLoginResponse = z.infer<typeof EmailLoginResponseSchema>;
 export type MeResponse = z.infer<typeof MeResponseSchema>;
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
+const sessionSecurity: Record<string, string[]>[] = [{ SessionCookie: [] }, { SessionBearer: [] }];
+
+const NicknameUpdateSchema = z
+  .strictObject({
+    nickname: z
+      .string()
+      .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value), '昵称不能包含控制字符或无效字符')
+      .trim()
+      .refine((value) => {
+        const length = [...value].length;
+        return length >= 1 && length <= 20;
+      }, '昵称去除首尾空白后须为 1 到 20 个 Unicode 码点')
+      .nullable()
+      .openapi({
+        description:
+          '去除首尾空白后须为 1 到 20 个 Unicode 码点，可包含内部空格，禁止控制字符。null 表示跳过或清除。',
+      }),
+  })
+  .openapi('NicknameUpdate');
+
+const NicknameUpdateResponseSchema = z
+  .object({ user: UserProfileSchema })
+  .openapi('NicknameUpdateResult');
 
 const BindCodeResultSchema = z
   .object({
@@ -295,7 +323,8 @@ export const meRoute = createRoute({
   path: '/v1/me',
   tags: ['auth'],
   summary: '当前用户',
-  description: '返回当前登录用户、已关联的登录方式与渠道列表。',
+  description: '返回当前登录用户的昵称与提示状态、已关联的登录方式以及渠道列表。',
+  security: sessionSecurity,
   responses: {
     200: {
       description: '当前用户信息',
@@ -304,6 +333,37 @@ export const meRoute = createRoute({
     401: { description: '未登录或会话已失效', content: errorContent },
     500: { description: '内部错误', content: errorContent },
     503: { description: '数据库不可用', content: errorContent },
+  },
+});
+
+export const nicknameUpdateRoute = createRoute({
+  method: 'put',
+  path: '/v1/me/nickname',
+  tags: ['auth'],
+  summary: '设置、清除或跳过昵称',
+  description: '仅更新当前用户。设置昵称须关联微信登录方式并通过审核。成功后昵称提示状态为 false。',
+  security: sessionSecurity,
+  request: {
+    body: { required: true, content: { 'application/json': { schema: NicknameUpdateSchema } } },
+  },
+  responses: {
+    200: {
+      description: '昵称选择已保存',
+      content: { 'application/json': { schema: NicknameUpdateResponseSchema } },
+    },
+    400: { description: 'validation_error：请求参数不合法', content: errorContent },
+    401: { description: 'unauthorized：未登录或会话已失效', content: errorContent },
+    409: {
+      description: 'nickname_wechat_required：微信登录方式未关联或已变更',
+      content: errorContent,
+    },
+    422: { description: 'nickname_rejected：昵称未通过审核', content: errorContent },
+    500: { description: '内部错误', content: errorContent },
+    503: {
+      description:
+        'nickname_check_unavailable：昵称审核暂不可用；database_unavailable：数据库不可用',
+      content: errorContent,
+    },
   },
 });
 

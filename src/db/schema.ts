@@ -51,6 +51,8 @@ export const calendarCoverage = pgTable(
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  nickname: text('nickname'),
+  promptedAt: timestamp('prompted_at', { withTimezone: true }),
 });
 
 /** 用户的自选基金，与持仓独立。 */

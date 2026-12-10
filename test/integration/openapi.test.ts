@@ -65,6 +65,9 @@ describe('GET /v1/openapi over in-process HTTP against a real PostgreSQL test da
       'wechat_not_configured',
       'wechat_code_invalid',
       'wechat_unavailable',
+      'nickname_wechat_required',
+      'nickname_rejected',
+      'nickname_check_unavailable',
       'qr_browser_invalid',
       'qr_ticket_invalid',
       'qr_ticket_expired',
@@ -315,9 +318,26 @@ describe('GET /v1/openapi over in-process HTTP against a real PostgreSQL test da
     expect(doc.paths['/v1/auth/email/login']?.post).toBeDefined();
     expect(doc.paths['/v1/auth/logout']?.post).toBeDefined();
     expect(doc.paths['/v1/me']?.get).toBeDefined();
+    const nickname = doc.paths['/v1/me/nickname']?.put;
+    expect(nickname?.security).toEqual([{ SessionCookie: [] }, { SessionBearer: [] }]);
+    for (const status of ['200', '400', '401', '409', '422', '500', '503']) {
+      expect(nickname?.responses[status]).toBeDefined();
+    }
     for (const name of ['EmailCodeRequestResult', 'EmailLoginResult', 'LoginMethod', 'Me']) {
       expect(doc.components.schemas[name]).toBeDefined();
     }
+    expect(doc.components.schemas.UserProfile).toMatchObject({
+      allOf: [
+        { $ref: '#/components/schemas/UserSummary' },
+        {
+          properties: {
+            nickname: { type: ['string', 'null'] },
+            nicknamePromptPending: { type: 'boolean' },
+          },
+          required: ['nickname', 'nicknamePromptPending'],
+        },
+      ],
+    });
   });
 
   it('documents every channel operation, session requirement and business errors', async () => {

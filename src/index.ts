@@ -6,11 +6,14 @@ import { loadConfig, parseSettlementRunMinutes, toDbConfig } from './config';
 import { loadHongKongTradingCalendar, loadTradingCalendar } from './trading-calendar';
 import { createMailer } from './auth/mailer';
 import { createGitHubLogin } from './auth/github';
-import { createWeChatQrCode } from './auth/wechat-qr';
+import { createWeChatAccessToken } from './auth/wechat-access-token';
+import { createWeChatNicknameCheck } from './auth/wechat-nickname';
+import { HttpWeChatQrCode } from './auth/wechat-qr';
 import { createWeChatLogin } from './auth/wechat';
 import { startSettlementScheduler } from './positions/settlement';
 
 const config = loadConfig();
+const wechatAccessToken = createWeChatAccessToken(config);
 const pool = createPool(toDbConfig(config));
 const tradingCalendar = await loadTradingCalendar(pool);
 const app = createApp({
@@ -19,7 +22,8 @@ const app = createApp({
   mailer: createMailer(config),
   github: createGitHubLogin(config),
   wechat: createWeChatLogin(config),
-  wechatQr: createWeChatQrCode(config),
+  wechatQr: wechatAccessToken && new HttpWeChatQrCode(wechatAccessToken),
+  wechatNickname: createWeChatNicknameCheck(wechatAccessToken),
   qrTicketTtlMs: config.WECHAT_QR_TTL_SECONDS * 1000,
   bindCodeSecret: config.BIND_CODE_SECRET,
   tradingCalendar,
