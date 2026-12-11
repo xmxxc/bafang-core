@@ -134,15 +134,16 @@ export function createPublicMarketCollector(
       const snapshot = cached.get(key) ?? null;
       if (!snapshot || !validPayload(key, snapshot)) return true;
       if (!session.closing) return false;
-      if (snapshot.tradeDate !== session.tradeDate) return true;
+      if (
+        snapshot.tradeDate !== session.tradeDate ||
+        Date.parse(snapshot.collectedAt) < session.closeAt
+      ) {
+        return true;
+      }
       // The Hong Kong closing auction ends at a random time in its last two minutes.
       const finalQuoteAt = session.closeAt - (market === 'hk' ? 2 * MINUTE_MS : 0);
       const times = snapshot.exchangeTimes ?? [snapshot.quoteTime];
-      return times.some((time) =>
-        time === null
-          ? Date.parse(snapshot.collectedAt) < session.closeAt
-          : Date.parse(time) < finalQuoteAt,
-      );
+      return times.some((time) => time !== null && Date.parse(time) < finalQuoteAt);
     }
 
     const cnDate = sessions.get('cn')?.tradeDate;

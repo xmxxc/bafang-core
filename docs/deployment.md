@@ -33,7 +33,7 @@ core 不使用 PostgreSQL 超级用户。postgres 首次初始化（空数据卷
 
 ## 配置
 
-全部配置来自环境变量。把 `.env.production.example` 复制为 `.env.production`，填入真实值（该文件已被 gitignore，不要提交，也不要放进镜像），每次执行 Compose 时用 `--env-file .env.production` 传入。Compose 只把 `compose.prod.yaml` 里 `core.environment` 列出的变量传给 core；空值等同未配置。
+全部配置来自环境变量。把 `.env.production.example` 复制为 `.env.production`，填入真实值（该文件已被 gitignore，不要提交，也不要放进镜像），每次执行 Compose 时用 `--env-file .env.production` 传入。Compose 按基础文件和行情覆盖文件的 `core.environment` 给 core 注入变量。
 
 | 变量                                                                                              | 必填         | 说明                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -118,7 +118,7 @@ alias dc='docker compose -f compose.prod.yaml -f compose.prod.reverse-proxy.yaml
    dc logs core
    ```
 
-   Compose 先等 postgres 健康，再运行 `migrate`（`dc logs migrate` 依次出现 `running database migrations`、`migrations applied`，随后以 0 退出），最后启动 core 与 caddy（`dc logs core` 出现 `bafang-core listening on …`）。`dc ps -a` 中 `migrate` 显示 `Exited (0)` 属正常。
+   Compose 等待 postgres 和 Redis 健康。postgres 健康后运行 `migrate`（`dc logs migrate` 依次出现 `running database migrations`、`migrations applied`，随后以 0 退出），最后启动 core 与 caddy（`dc logs core` 出现 `bafang-core listening on …`）。`dc ps -a` 中 `migrate` 显示 `Exited (0)` 属正常。
 
 6. **导入交易日历**（新库是空的，估值与今日收益依赖年度日历覆盖，详见 `docs/deployment-calendar-coverage.md`）。镜像里带有仓库 `data/holidays/` 下的年度文件：
 
@@ -364,6 +364,8 @@ MAIL_TRANSPORT=dev-log
 BIND_CODE_SECRET=local-only-secret
 EOF
 L='docker compose -p bafang-core-local -f compose.prod.yaml -f compose.local.yaml -f compose.prod.market.yaml --env-file /tmp/bafang-local.env'
+docker pull redis:8.4.10-alpine
+docker tag redis:8.4.10-alpine bafang-market-redis:8.4.10
 $L build core
 $L up -d --no-build
 curl -k https://localhost:3166/v1/health
@@ -382,8 +384,8 @@ $L down -v   # 用完删除容器和数据卷
 2. `docker save | gzip | ssh … docker load` 把两个镜像传到 VPS，同步本次行情覆盖文件到 `.compose.prod.market.incoming.yaml`。Redis 在 VPS 上使用已导入的本地镜像和 `pull_policy: never`。
 3. 经 SSH 在 VPS 的部署目录执行 `scripts/deploy/remote-update.sh`（脚本经 stdin 传过去，不需要事先放到 VPS 上）：
    - 记录当前 core 容器实际运行的**镜像 ID**，打上本地标签 `bafang-core:rollback` 作为回滚目标。不按标签记：同一提交重新部署时，`docker load` 会让同名标签指向新构建的镜像，旧容器却还在用原来的镜像；
-   - 先确保 postgres 运行并健康（已停止的会被启动，最多等 120 秒），再以超级用户 `postgres` 把业务库备份到 `backups/pre-deploy-<UTC 时间>-<标签>.dump`。数据库起不来或备份失败都拒绝部署，core 不切换；
    - 用暂存的行情覆盖文件启动 Redis，等待 `PING` 就绪，然后继续升级。Redis 初始化失败时记录 `redis-failed`，旧 core 继续服务。
+   - 先确保 postgres 运行并健康（已停止的会被启动，最多等 120 秒），再以超级用户 `postgres` 把业务库备份到 `backups/pre-deploy-<UTC 时间>-<标签>.dump`。数据库起不来或备份失败都拒绝部署，core 不切换；
    - 先用新镜像单独执行一次性迁移服务（`run --rm migrate`），以它的退出码为准。**迁移失败时旧 core 容器没有动过、继续服务**：记录 `migrate-failed`，workflow 失败，不回滚。之所以单独先跑：直接 `up core` 时 Compose 会先删掉旧 core、建好新容器，再执行 migrate，迁移失败时旧版本已经停了；
    - 迁移成功后以新标签执行 `up -d --no-build -t 40 core`（Compose 会再跑一次 migrate，已执行过的迁移不会重跑）。替换时旧 core 最多有 40 秒排空在途请求（见"停止与排空"）；
    - 在容器内轮询 `/v1/health`，按实际经过的时间计算上限：默认 180 秒，从 `up` 返回后起算，旧 core 排空的时间不占用这份预算；单次请求最多 5 秒且不超过剩余时间。通过后启用本次 `compose.prod.market.yaml`，并把 `BAFANG_CORE_IMAGE`、`BAFANG_CORE_TAG` 写回 `.env.production`（已有该行则原地替换，否则另起一行追加；其他行不变，文件没有末尾换行也可以），之后手动执行 `dc` 也是新版本；
@@ -394,7 +396,7 @@ $L down -v   # 用完删除容器和数据卷
 
 自动回滚使用部署前的 Compose 文件和镜像，保留 Redis 命名卷与 PostgreSQL：新版本的迁移已经执行过，旧版本要在新结构上运行。新版本的迁移与旧版本不兼容时，用这次的部署前备份按"数据库备份与恢复"的**恢复**流程处理：core 全程停止，恢复到新的空库、核验后改名切换，最后用旧标签 `up -d --no-build core`。
 
-CD 传输镜像和行情覆盖文件。以下文件仍按升级流程人工同步，VPS 上已有的配置用于部署： `compose.prod.yaml`、`compose.prod.reverse-proxy.yaml`、`docker/postgres/initdb/`、`docker/caddy/Caddyfile` 与 `.env.production`。VPS 上的副本有本地改动时，同步要保留这些改动（见"升级"）。升级到改动了这些文件或新增配置的版本（例如数据库角色拆分新增的 `POSTGRES_PASSWORD`、`PG_MIGRATION_USER` / `PG_MIGRATION_PASSWORD`，或本票新增的 `CORE_HOST_BIND` 入口形态）之前，先在 VPS 上把文件和配置同步好，并按该版本文档做好一次性的准备，再合并或触发 CD；否则新镜像会以旧配置运行：迁移失败时停在旧版本，迁移通过但健康检查不过时自动回滚。同步文件同"首次部署"第 2 步：
+CD 传输镜像和行情覆盖文件。基础 Compose、反代覆盖文件、PostgreSQL 初始化脚本、Caddy 配置和 `.env.production` 沿用 VPS 上的副本。VPS 上的副本有本地改动时，同步要保留这些改动（见"升级"）。升级到改动了这些文件或新增配置的版本（例如数据库角色拆分新增的 `POSTGRES_PASSWORD`、`PG_MIGRATION_USER` / `PG_MIGRATION_PASSWORD`，或本票新增的 `CORE_HOST_BIND` 入口形态）之前，先在 VPS 上把文件和配置同步好，并按该版本文档做好一次性的准备，再合并或触发 CD；否则新镜像会以旧配置运行：迁移失败时停在旧版本，迁移通过但健康检查不过时自动回滚。同步文件同"首次部署"第 2 步：
 
 ```bash
 rsync -R compose.prod.yaml compose.prod.reverse-proxy.yaml docker/postgres/initdb/ docker/caddy/Caddyfile .env.production.example vps:/srv/bafang-core/

@@ -111,7 +111,9 @@ describe.skipIf(!redisUrl)('public market with a real dedicated Redis', () => {
         .filter((line) =>
           symbols.some((code) => line.startsWith(`v_${code}=`) && !missing.includes(code)),
         )
-        .map((line) => line.replace(/~20261106\d{6}~/g, `~${quoteAt}~`))
+        .map((line) =>
+          line.replace(/~(?:20261106\d{6}|2026\/11\/06 \d{2}:\d{2}:\d{2})~/, `~${quoteAt}~`),
+        )
         .join('\n');
     });
     const appFor = (store: typeof writer) =>
