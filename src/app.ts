@@ -30,6 +30,11 @@ import { latestNavRoute, navHistoryRoute } from './routes/nav';
 import { marketStatusRoute } from './routes/market-status';
 import { marketIndicesRoute } from './routes/market-indices';
 import {
+  marketBreadthRoute,
+  marketIndustryFundFlowRoute,
+  marketLeadersRoute,
+} from './routes/market-board';
+import {
   qrStartRoute,
   QrStartRequestSchema,
   qrPollRoute,
@@ -55,6 +60,7 @@ import { createNavService } from './market/nav';
 import { createEstimateService } from './market/estimates';
 import { marketStatus } from './market/status';
 import { createIndexService } from './market/indices';
+import { createMarketBoardService } from './market/board';
 import { registerMcp } from './mcp';
 import { HttpUpstreamFetcher, UpstreamError, type UpstreamFetcher } from './market/upstream';
 import { trackUpstreamHealth, UpstreamHealth } from './market/upstream-health';
@@ -466,6 +472,23 @@ export function createApp(deps: AppDeps = {}): App {
   app.openapi(marketIndicesRoute, async (c) => {
     const items = await indices.list();
     return c.json({ items, time: resolved.clock.now().toISOString() }, 200);
+  });
+
+  const board = createMarketBoardService({
+    upstream: deps.upstream
+      ? upstream
+      : trackUpstreamHealth(new HttpUpstreamFetcher({ retries: 0 }), upstreamHealth),
+    clock: resolved.clock,
+    calendar: resolved.tradingCalendar,
+  });
+  app.openapi(marketBreadthRoute, async (c) => {
+    return c.json(await board.breadth(c.req.valid('query').scope), 200);
+  });
+  app.openapi(marketLeadersRoute, async (c) => {
+    return c.json(await board.leaders(c.req.valid('query').type), 200);
+  });
+  app.openapi(marketIndustryFundFlowRoute, async (c) => {
+    return c.json(await board.industryFundFlow(), 200);
   });
 
   const auth: AuthService | null = resolved.database
