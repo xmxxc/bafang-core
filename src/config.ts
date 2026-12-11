@@ -11,6 +11,7 @@ const EnvSchema = z.object({
   PGPASSWORD: z.string(),
   PGDATABASE: z.string().default('test_bafang'),
   PGSCHEMA: z.string().optional(),
+  MARKET_REDIS_URL: z.url({ protocol: /^rediss?$/ }).optional(),
   PORT: z.coerce.number().int().default(3000),
   /** 上海时间的交易确认轮次，逗号分隔，例如 21:30,22:30,23:30。 */
   SETTLEMENT_ROUNDS: z.string().default(DEFAULT_SETTLEMENT_ROUNDS),

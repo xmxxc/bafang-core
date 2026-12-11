@@ -1,0 +1,33 @@
+# CD 自动分发的首页行情覆盖文件。与 compose.prod.yaml 使用同一个 Compose 项目。
+services:
+  redis:
+    image: bafang-market-redis:8.4.10
+    pull_policy: never
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes', '--appendfsync', 'always']
+    volumes:
+      - market_redis_data:/data
+    networks:
+      - market
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli ping | grep -qx PONG']
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  core:
+    environment:
+      MARKET_REDIS_URL: redis://redis:6379
+    networks:
+      - default
+      - market
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  market_redis_data:
+
+networks:
+  market:
+    internal: true

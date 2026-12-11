@@ -1,5 +1,5 @@
 # CD：main 上的 CI 成功后把 core 部署到 VPS，也可以手动触发（#26）。
-# 镜像在 Actions 里构建，用 docker save | ssh docker load 传到 VPS，VPS 不访问 GitHub 或境外镜像仓库。
+# 镜像在 Actions 里构建，Redis 在 runner 拉取，两种镜像用 docker save | ssh docker load 传到 VPS，VPS 不访问 GitHub 或境外镜像仓库。
 # 仓库变量 CD_ENABLED=true 才部署，否则只给出"CD 未开通"提示、不算失败。
 # 切换、健康检查与回滚在 scripts/deploy/ 里；需要的变量、secrets 与开通步骤见 docs/deployment.md 的"持续部署"。
 name: CD
@@ -116,6 +116,11 @@ jobs:
           tag="${DEPLOY_SHA:0:12}"
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
           docker build -t "bafang-core:$tag" .
+
+      - name: Prepare Redis image
+        run: |
+          docker pull redis:8.4.10-alpine
+          docker tag redis:8.4.10-alpine bafang-market-redis:8.4.10
 
       - name: Configure SSH
         env:

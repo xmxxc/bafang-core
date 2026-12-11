@@ -35,6 +35,16 @@ jobs:
           --health-timeout 5s
           --health-retries 10
 
+      redis:
+        image: redis:8.4.10-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s
+          --health-timeout 2s
+          --health-retries 10
+
     env:
       PGHOST: localhost
       PGPORT: 5432
@@ -73,6 +83,8 @@ jobs:
         run: pnpm typecheck
 
       - name: Test
+        env:
+          MARKET_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/14
         run: pnpm test
 
       - name: OpenAPI contract check

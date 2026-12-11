@@ -1,6 +1,6 @@
 # 生产部署
 
-core 在国内 VPS 上用 Docker Compose 运行，服务定义在 `compose.prod.yaml`：
+core 在国内 VPS 上用 Docker Compose 运行。基础服务在 `compose.prod.yaml`，首页行情的 Redis 在 `compose.prod.market.yaml`。
 
 | 服务       | 镜像                             | 说明                                                                                                                                          |
 | ---------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -8,10 +8,11 @@ core 在国内 VPS 上用 Docker Compose 运行，服务定义在 `compose.prod.
 | `migrate`  | `bafang-core:${BAFANG_CORE_TAG}` | 一次性任务：与 core 同一镜像，用迁移角色执行迁移后退出；业务服务中只有它拿迁移凭据                                                            |
 | `core`     | `bafang-core:${BAFANG_CORE_TAG}` | 本仓库 `Dockerfile` 构建；`migrate` 成功退出后才启动，用运行角色监听 3000；默认不映射端口，部署在已有反代之后时用 `CORE_HOST_BIND` 映射到宿主 |
 | `caddy`    | `caddy:2-alpine`                 | 默认形态唯一对外的服务（80/443），为 `CORE_DOMAIN` 自动签发、续期证书并反代到 `core:3000`；部署在已有反代之后时由覆盖文件关掉                 |
+| `redis`    | `bafang-market-redis:8.4.10`     | 首页行情共用快照，经独立内部网络供 core 访问。AOF 日志保存在 `market_redis_data` 命名卷。                                                     |
 
 两种入口形态：
 
-- **默认（Caddy 终止 TLS）**：不设任何新变量、不叠加覆盖文件，一条命令启动全部；只有 Caddy 暴露 80/443，core 不映射端口。
+- **默认（Caddy 终止 TLS）**：使用基础文件及行情覆盖文件。只有 Caddy 发布 80/443。
 - **由已有反向代理终止 TLS**：宿主上已有 nginx/宝塔占用 80/443 时，设置 `CORE_HOST_BIND` 并叠加 `compose.prod.reverse-proxy.yaml`（这会关掉 Caddy），用 `CORE_HOST_BIND` 把 core 端口只绑到 `127.0.0.1`，由反代转给它。详见"由已有 nginx/宝塔 终止 TLS"。
 
 ## 数据库角色
@@ -32,7 +33,7 @@ core 不使用 PostgreSQL 超级用户。postgres 首次初始化（空数据卷
 
 ## 配置
 
-全部配置来自环境变量。把 `.env.production.example` 复制为 `.env.production`，填入真实值（该文件已被 gitignore，不要提交，也不要放进镜像），每次执行 Compose 时用 `--env-file .env.production` 传入。Compose 只把 `compose.prod.yaml` 里 `core.environment` 列出的变量传给 core；空值等同未配置。
+全部配置来自环境变量。把 `.env.production.example` 复制为 `.env.production`，填入真实值（该文件已被 gitignore，不要提交，也不要放进镜像），每次执行 Compose 时用 `--env-file .env.production` 传入。Compose 按基础文件和行情覆盖文件的 `core.environment` 给 core 注入变量。
 
 | 变量                                                                                              | 必填         | 说明                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,21 +69,21 @@ core 不使用 PostgreSQL 超级用户。postgres 首次初始化（空数据卷
 下文命令都在 VPS 的部署目录里执行，`dc` 代表：
 
 ```bash
-alias dc='docker compose -f compose.prod.yaml --env-file .env.production'
+alias dc='docker compose -f compose.prod.yaml -f compose.prod.market.yaml --env-file .env.production'
 ```
 
 部署在已有反向代理之后时，把 `-f compose.prod.reverse-proxy.yaml` 加进去（见"由已有 nginx/宝塔 终止 TLS"）：
 
 ```bash
-alias dc='docker compose -f compose.prod.yaml -f compose.prod.reverse-proxy.yaml --env-file .env.production'
+alias dc='docker compose -f compose.prod.yaml -f compose.prod.reverse-proxy.yaml -f compose.prod.market.yaml --env-file .env.production'
 ```
 
 1. **准备主机。** 安装 Docker Engine 与 Compose 插件；域名解析到本机；防火墙放行 80/tcp、443/tcp、443/udp。
 
-2. **放置部署文件。** 部署目录只需要 `compose.prod.yaml`、`docker/caddy/Caddyfile`、`docker/postgres/initdb/`、`.env.production.example` 以及（部署在已有反代之后时）`compose.prod.reverse-proxy.yaml`，保持相对路径。从构建机用 `scp` / `rsync` 复制即可，VPS 不需要访问 GitHub：
+2. **放置部署文件。** 部署目录需要 `compose.prod.yaml`、`compose.prod.market.yaml`、`docker/caddy/Caddyfile`、`docker/postgres/initdb/`、`.env.production.example` 以及（部署在已有反代之后时）`compose.prod.reverse-proxy.yaml`，保持相对路径。从构建机用 `scp` / `rsync` 复制即可，VPS 不需要访问 GitHub：
 
    ```bash
-   rsync -R compose.prod.yaml compose.prod.reverse-proxy.yaml docker/caddy/Caddyfile \
+   rsync -R compose.prod.yaml compose.prod.reverse-proxy.yaml compose.prod.market.yaml docker/caddy/Caddyfile \
      docker/postgres/initdb/10-bafang-roles.sh .env.production.example vps:/srv/bafang-core/
    ```
 
@@ -91,7 +92,9 @@ alias dc='docker compose -f compose.prod.yaml -f compose.prod.reverse-proxy.yaml
    ```bash
    TAG=$(git rev-parse --short HEAD)
    docker build -t bafang-core:$TAG .
-   docker save bafang-core:$TAG | ssh vps docker load
+   docker pull redis:8.4.10-alpine
+   docker tag redis:8.4.10-alpine bafang-market-redis:8.4.10
+   docker save bafang-core:$TAG bafang-market-redis:8.4.10 | gzip | ssh vps docker load
    ```
 
    `postgres:16-alpine`、`caddy:2-alpine` 在 VPS 上经已配置的镜像加速拉取；拉不到时同样用 `docker save | ssh vps docker load` 导入。
@@ -115,7 +118,7 @@ alias dc='docker compose -f compose.prod.yaml -f compose.prod.reverse-proxy.yaml
    dc logs core
    ```
 
-   Compose 先等 postgres 健康，再运行 `migrate`（`dc logs migrate` 依次出现 `running database migrations`、`migrations applied`，随后以 0 退出），最后启动 core 与 caddy（`dc logs core` 出现 `bafang-core listening on …`）。`dc ps -a` 中 `migrate` 显示 `Exited (0)` 属正常。
+   Compose 等待 postgres 和 Redis 健康。postgres 健康后运行 `migrate`（`dc logs migrate` 依次出现 `running database migrations`、`migrations applied`，随后以 0 退出），最后启动 core 与 caddy（`dc logs core` 出现 `bafang-core listening on …`）。`dc ps -a` 中 `migrate` 显示 `Exited (0)` 属正常。
 
 6. **导入交易日历**（新库是空的，估值与今日收益依赖年度日历覆盖，详见 `docs/deployment-calendar-coverage.md`）。镜像里带有仓库 `data/holidays/` 下的年度文件：
 
@@ -252,7 +255,7 @@ Docker 在停止宽限到期后发 SIGKILL，默认只有 10 秒，会在排空�
 
 替换 core 时旧容器按 40 秒宽限排空在途请求（见"停止与排空"），慢请求在途时 `up` 会多等一会儿，属正常。
 
-**部署文件要手工同步。** 无论手动升级还是 CD，传到 VPS 的都只有镜像（CD 另外经 stdin 执行 `remote-update.sh`）。`compose.prod.yaml`、`compose.prod.reverse-proxy.yaml`、`docker/caddy/Caddyfile`、`docker/postgres/initdb/` 和 `.env.production.example` 不会自动更新：仓库改了这些文件，要在升级前人工同步到 VPS。VPS 上的副本有本地改动时不要整份覆盖：先 `diff` 仓库版本与 VPS 副本，把仓库的改动合进去，保留本地改动，再 `dc config --quiet` 检查。做法与 CD 的要求见"持续部署"。
+**手工升级同时同步 Compose 文件。** 自动 CD 分发初次接入和后续版本的 `compose.prod.market.yaml`。`compose.prod.yaml`、`compose.prod.reverse-proxy.yaml`、`docker/caddy/Caddyfile`、`docker/postgres/initdb/` 和 `.env.production.example` 不会自动更新：仓库改了这些文件，要在升级前人工同步到 VPS。VPS 上的副本有本地改动时不要整份覆盖：先 `diff` 仓库版本与 VPS 副本，把仓库的改动合进去，保留本地改动，再 `dc config --quiet` 检查。做法与 CD 的要求见"持续部署"。
 
 本票引入"由已有 nginx/宝塔 终止 TLS"后，早先为接到已有反代而在 VPS 上手工给 core 加的 `ports: 127.0.0.1:3100:3000` 本地改动可以去掉：把仓库版 `compose.prod.yaml` 同步过去（不再带本地端口行），在 `.env.production` 里设 `CORE_HOST_BIND=127.0.0.1:3100`，并叠加 `compose.prod.reverse-proxy.yaml` 启动即可。
 
@@ -360,7 +363,9 @@ PGPASSWORD=local-only-app
 MAIL_TRANSPORT=dev-log
 BIND_CODE_SECRET=local-only-secret
 EOF
-L='docker compose -p bafang-core-local -f compose.prod.yaml -f compose.local.yaml --env-file /tmp/bafang-local.env'
+L='docker compose -p bafang-core-local -f compose.prod.yaml -f compose.local.yaml -f compose.prod.market.yaml --env-file /tmp/bafang-local.env'
+docker pull redis:8.4.10-alpine
+docker tag redis:8.4.10-alpine bafang-market-redis:8.4.10
 $L build core
 $L up -d --no-build
 curl -k https://localhost:3166/v1/health
@@ -375,22 +380,23 @@ $L down -v   # 用完删除容器和数据卷
 
 总开关是仓库变量 `CD_ENABLED`：不等于 `true` 时，CD 的 `gate` job 只写一条"CD 未开通"提示（notice 与运行摘要），`deploy` job 跳过，运行结果不是失败；手动触发也一样。开通后流程：
 
-1. 在 Actions runner 上按该提交构建镜像 `bafang-core:<提交前 12 位>`。
-2. `docker save | gzip | ssh … docker load` 把镜像传到 VPS。VPS 不访问 GitHub 或任何镜像仓库。
+1. Actions runner 构建 `bafang-core:<提交前 12 位>`，拉取 Redis 官方镜像 `redis:8.4.10-alpine` 并打本地标签 `bafang-market-redis:8.4.10`。
+2. `docker save | gzip | ssh … docker load` 把两个镜像传到 VPS，同步本次行情覆盖文件到 `.compose.prod.market.incoming.yaml`。Redis 在 VPS 上使用已导入的本地镜像和 `pull_policy: never`。
 3. 经 SSH 在 VPS 的部署目录执行 `scripts/deploy/remote-update.sh`（脚本经 stdin 传过去，不需要事先放到 VPS 上）：
    - 记录当前 core 容器实际运行的**镜像 ID**，打上本地标签 `bafang-core:rollback` 作为回滚目标。不按标签记：同一提交重新部署时，`docker load` 会让同名标签指向新构建的镜像，旧容器却还在用原来的镜像；
+   - 用暂存的行情覆盖文件启动 Redis，等待 `PING` 就绪，然后继续升级。Redis 初始化失败时记录 `redis-failed`，旧 core 继续服务。
    - 先确保 postgres 运行并健康（已停止的会被启动，最多等 120 秒），再以超级用户 `postgres` 把业务库备份到 `backups/pre-deploy-<UTC 时间>-<标签>.dump`。数据库起不来或备份失败都拒绝部署，core 不切换；
    - 先用新镜像单独执行一次性迁移服务（`run --rm migrate`），以它的退出码为准。**迁移失败时旧 core 容器没有动过、继续服务**：记录 `migrate-failed`，workflow 失败，不回滚。之所以单独先跑：直接 `up core` 时 Compose 会先删掉旧 core、建好新容器，再执行 migrate，迁移失败时旧版本已经停了；
    - 迁移成功后以新标签执行 `up -d --no-build -t 40 core`（Compose 会再跑一次 migrate，已执行过的迁移不会重跑）。替换时旧 core 最多有 40 秒排空在途请求（见"停止与排空"）；
-   - 在容器内轮询 `/v1/health`，按实际经过的时间计算上限：默认 180 秒，从 `up` 返回后起算，旧 core 排空的时间不占用这份预算；单次请求最多 5 秒且不超过剩余时间。通过后把 `BAFANG_CORE_IMAGE`、`BAFANG_CORE_TAG` 写回 `.env.production`（已有该行则原地替换，否则另起一行追加；其他行不变，文件没有末尾换行也可以），之后手动执行 `dc` 也是新版本；
-   - 新 core 未能创建、启动，或健康检查不过：打印 core 与迁移日志，停止 core（同样带 `-t 40`），用 `bafang-core:rollback` 以 `up -d --no-build core` 重建容器，复检上限默认 120 秒，然后让 workflow 失败。回滚通过后 `.env.production` 一律改写为 `bafang-core:rollback`：原来写的标签可能已被同名新镜像覆盖（包括连续几次失败部署的情况），之后手动执行 `dc` 会起坏镜像。成功部署和成功回滚后，脚本都会核对 `.env.production` 展开出的镜像 ID 与运行中 core 的镜像 ID 一致，不一致就报错。
-4. 每次结果追加到部署目录的 `deploy-history.log`（`deployed` / `migrate-failed` / `failed` / `rolled-back` / `rollback-failed`，回滚行记"原标签@镜像 ID"）。
+   - 在新 core 容器内轮询 `/v1/health`，并用镜像内的 Redis 客户端按该容器的 `MARKET_REDIS_URL` 握手、认证、选择数据库并执行 `PING`。Redis 探针自身最多运行 2.5 秒，两个检查共用从 `up` 返回后起算的墙钟预算，默认 180 秒。两项通过后启用本次 `compose.prod.market.yaml`，把 `BAFANG_CORE_IMAGE`、`BAFANG_CORE_TAG` 写回 `.env.production`，之后手动执行 `dc` 也会使用新版本。
+   - 新 core 创建、启动或检查失败时，打印 core 与迁移日志，停止 core（带 `-t 40`），用部署前的 Compose 文件和 `bafang-core:rollback` 重建容器。回滚复检默认上限 120 秒，始终检查 `/v1/health`。旧部署有行情覆盖文件且旧 core 镜像包含 `src/market/redis-probe.ts` 时，还要在旧容器内运行该探针，验证 core 能连接 Redis。首次启用行情前的版本，以及明确缺少探针的过渡版本，只需通过 HTTP 检查。探针或探针文件检查命令持续失败时，记录 `rollback-failed`。回滚通过后将镜像写回 `.env.production` 并以非零退出。成功部署和成功回滚都会核对持久配置与运行容器的镜像 ID。
+4. 每次结果追加到部署目录的 `deploy-history.log`（`deployed` / `redis-failed` / `migrate-failed` / `failed` / `rolled-back` / `rollback-failed`，回滚行记"原标签@镜像 ID"）。
 
 标签 `rollback` 保留给回滚目标，不能用作部署标签。VPS 上需要 Docker Compose v2.17 及以上（`up --wait-timeout`）和 `timeout` 命令（coreutils 或 busybox，常见发行版自带）。
 
-自动回滚（迁移成功、新 core 不健康时）只换回旧镜像，**不恢复数据库**：新版本的迁移已经执行过，旧版本要在新结构上运行。新版本的迁移与旧版本不兼容时，用这次的部署前备份按"数据库备份与恢复"的**恢复**流程处理：core 全程停止，恢复到新的空库、核验后改名切换，最后用旧标签 `up -d --no-build core`。
+自动回滚使用部署前的 Compose 文件和镜像，保留 Redis 命名卷与 PostgreSQL：新版本的迁移已经执行过，旧版本要在新结构上运行。新版本的迁移与旧版本不兼容时，用这次的部署前备份按"数据库备份与恢复"的**恢复**流程处理：core 全程停止，恢复到新的空库、核验后改名切换，最后用旧标签 `up -d --no-build core`。
 
-CD 只更新镜像，不同步部署目录里的 `compose.prod.yaml`、`compose.prod.reverse-proxy.yaml`、`docker/postgres/initdb/`、`docker/caddy/Caddyfile` 与 `.env.production`；VPS 上的副本有本地改动时，同步要保留这些改动（见"升级"）。升级到改动了这些文件或新增配置的版本（例如数据库角色拆分新增的 `POSTGRES_PASSWORD`、`PG_MIGRATION_USER` / `PG_MIGRATION_PASSWORD`，或本票新增的 `CORE_HOST_BIND` 入口形态）之前，先在 VPS 上把文件和配置同步好，并按该版本文档做好一次性的准备，再合并或触发 CD；否则新镜像会以旧配置运行：迁移失败时停在旧版本，迁移通过但健康检查不过时自动回滚。同步文件同"首次部署"第 2 步：
+CD 传输镜像和行情覆盖文件。基础 Compose、反代覆盖文件、PostgreSQL 初始化脚本、Caddy 配置和 `.env.production` 沿用 VPS 上的副本。VPS 上的副本有本地改动时，同步要保留这些改动（见"升级"）。升级到改动了这些文件或新增配置的版本（例如数据库角色拆分新增的 `POSTGRES_PASSWORD`、`PG_MIGRATION_USER` / `PG_MIGRATION_PASSWORD`，或本票新增的 `CORE_HOST_BIND` 入口形态）之前，先在 VPS 上把文件和配置同步好，并按该版本文档做好一次性的准备，再合并或触发 CD；否则新镜像会以旧配置运行：迁移失败时停在旧版本，迁移通过但健康检查不过时自动回滚。同步文件同"首次部署"第 2 步：
 
 ```bash
 rsync -R compose.prod.yaml compose.prod.reverse-proxy.yaml docker/postgres/initdb/ docker/caddy/Caddyfile .env.production.example vps:/srv/bafang-core/
@@ -410,6 +416,16 @@ dc config --quiet && rm -rf incoming
 ```
 
 `remote-update.sh` 用 Compose 自己解释的 `CORE_HOST_BIND`（`compose.prod.yaml` 的 `x-bafang` 探针，不是自己解析 dotenv）判断入口形态：设了非空 `CORE_HOST_BIND` 就自动叠加 `compose.prod.reverse-proxy.yaml`，所以 CD 在两种入口形态下都能升级与回滚，无需在 VPS 上额外配置。
+
+### 首页行情 Redis
+
+`redis` 只加入 `market` 内部网络，只有 core 同时连接该网络和应用网络。Compose 不发布 Redis 端口，无需更改 VPS 防火墙，也无需为现有 `.env.production` 新增 Redis 配置。
+
+Redis 将快照写入 `market_redis_data`，容器重启及 core 版本切换共用此卷。用 `dc exec -T core node --import tsx src/market/redis-probe.ts` 检查 core 到 Redis 的连通性，从 HTTP 响应的 `tradeDate` 和 `quoteTime` 确认行情时间。家数和榜单在 Redis 无可用快照时返回 502，指数以缺失项返回。Redis 运行期故障期间，`/v1/health` 仍反映 PostgreSQL 连通性，个人接口独立工作。
+
+后台按沪港各自的交易日历采集。盘中每分钟刷新，午休保留当天有效快照。缺收盘快照时补采最近应有的交易日。收盘后前 30 分钟每分钟重试，其后每逢 15 分钟整点重试，进程首次遇到待补时可立即尝试。港股含半日市，收市后至少发起一次采集，允许采用收市竞价最后两分钟的有效报价。各模块收齐后停止补采，保留真实行情时间，行业报表只有交易日时 `quoteTime` 仍为 `null`。
+
+启动时只让后台首轮采集等 Redis 握手，最多 1.5 秒。Redis 命令最多等 1 秒，包含已发命令等待回复的时间。客户端断线后自动重连，后台按调度继续。Redis 可能已经执行超时命令，采集只在确认取得租约后开始，过期租约的持有者无法发布或释放新租约。
 
 ### 开通
 
@@ -552,5 +568,7 @@ CD 的 `deploy` job 放在长驻自托管 runner 上运行时，那台机器会�
 ```bash
 TAG=$(git rev-parse --short=12 HEAD)
 docker build -t bafang-core:$TAG .
+docker pull redis:8.4.10-alpine
+docker tag redis:8.4.10-alpine bafang-market-redis:8.4.10
 DEPLOY_SSH_HOST=<VPS 地址> DEPLOY_SSH_USER=deploy DEPLOY_TAG=$TAG scripts/deploy/deploy.sh
 ```

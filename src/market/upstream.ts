@@ -77,8 +77,12 @@ async function fetchWithin(
 export function withDeadline(upstream: UpstreamFetcher, ms: number): UpstreamFetcher {
   const deadline = performance.now() + ms;
   return {
-    fetchText: (request) =>
-      fetchWithin(deadline - performance.now(), () => upstream.fetchText({ ...request, deadline })),
+    fetchText: (request) => {
+      const until = Math.min(deadline, request.deadline ?? Infinity);
+      return fetchWithin(until - performance.now(), () =>
+        upstream.fetchText({ ...request, deadline: until }),
+      );
+    },
     recordSuccess: (source) => upstream.recordSuccess?.(source),
   };
 }

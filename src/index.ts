@@ -1,6 +1,9 @@
 import { serve } from '@hono/node-server';
 import { installShutdownHandlers } from './shutdown';
 import { createApp } from './app';
+import { SystemClock } from './clock';
+import { startPublicMarketScheduler } from './market/public-market';
+import { createRedisSnapshotStore } from './market/redis-snapshots';
 import { createDb, createHealthProbe, createPool } from './db';
 import { loadConfig, parseSettlementRunMinutes, toDbConfig } from './config';
 import { loadHongKongTradingCalendar, loadTradingCalendar } from './trading-calendar';
@@ -20,7 +23,14 @@ const wechatAccessToken = createWeChatAccessToken(config);
 const pool = createPool(toDbConfig(config));
 const database = createDb(pool);
 const tradingCalendar = await loadTradingCalendar(pool);
+const hkTradingCalendar = await loadHongKongTradingCalendar(pool);
+const marketStore = config.MARKET_REDIS_URL
+  ? createRedisSnapshotStore(config.MARKET_REDIS_URL)
+  : undefined;
+const clock = new SystemClock();
 const app = createApp({
+  clock,
+  publicMarketStore: marketStore,
   db: createHealthProbe(pool),
   database,
   mailer: createMailer(config),
@@ -32,7 +42,7 @@ const app = createApp({
   bindCodeSecret: config.BIND_CODE_SECRET,
   accessTokenEncryptionKey: config.ACCESS_TOKEN_ENCRYPTION_KEY,
   tradingCalendar,
-  hkTradingCalendar: await loadHongKongTradingCalendar(pool),
+  hkTradingCalendar,
 });
 
 const stopSettlementScheduler = app.settlementJob
@@ -57,6 +67,13 @@ const stopAccountDeletionScheduler = startAccountDeletionScheduler(database, {
 const stopRecurringPlanScheduler = app.recurringPlans
   ? startRecurringPlanScheduler(app.recurringPlans)
   : () => undefined;
+const stopMarketScheduler = app.refreshPublicMarket
+  ? startPublicMarketScheduler(
+      app.refreshPublicMarket,
+      () => clock.now(),
+      marketStore?.initialConnection,
+    )
+  : () => undefined;
 installShutdownHandlers(
   server,
   async () => {
@@ -65,7 +82,13 @@ installShutdownHandlers(
       stopPatAuditCleanup(),
       stopAccountDeletionScheduler(),
       stopRecurringPlanScheduler(),
+      stopMarketScheduler(),
     ]);
   },
-  pool,
+  {
+    end: async () => {
+      marketStore?.close();
+      await pool.end();
+    },
+  },
 );

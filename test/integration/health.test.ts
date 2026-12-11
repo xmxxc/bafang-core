@@ -6,6 +6,7 @@ import type { HealthResponse } from '../../src/routes/health';
 import type { ErrorResponse } from '../../src/errors';
 import type { Pool } from 'pg';
 import { createTestSchema, dropTestSchema, type TestSchema } from '../support/test-db';
+import { memoryMarketSnapshots } from '../support/market-snapshots';
 import { PgFaultProxy } from '../support/pg-fault-proxy';
 import { UpstreamError } from '../../src/market/upstream';
 import { loadTradingCalendar } from '../../src/trading-calendar';
@@ -231,10 +232,16 @@ describe('GET /v1/health over in-process HTTP against a real PostgreSQL test dat
     });
 
     it('records the time of the last validated response per upstream, without addresses', async () => {
-      const app = createApp({ db: createHealthProbe(db.pool), upstream, clock });
+      const app = createApp({
+        db: createHealthProbe(db.pool),
+        upstream,
+        clock,
+        publicMarketStore: memoryMarketSnapshots(),
+      });
       await call(app, '/v1/funds/search?q=000001');
       clock.set('2026-11-06T13:05:00.000Z');
       upstream.use(quoteSamples);
+      await app.refreshPublicMarket!();
       await call(app, '/v1/market/indices');
 
       const res = await app.request('/v1/health');
@@ -250,7 +257,13 @@ describe('GET /v1/health over in-process HTTP against a real PostgreSQL test dat
 
     it('records the fallback upstream and leaves the failing one untouched', async () => {
       upstream.use(hostDown('qt.gtimg.cn', quoteSamples));
-      const app = createApp({ db: createHealthProbe(db.pool), upstream, clock });
+      const app = createApp({
+        db: createHealthProbe(db.pool),
+        upstream,
+        clock,
+        publicMarketStore: memoryMarketSnapshots(),
+      });
+      await app.refreshPublicMarket!();
       await call(app, '/v1/market/indices');
       const body = await health(app);
       expect(body.upstreams.tencent.lastSuccessAt).toBeNull();
@@ -258,7 +271,12 @@ describe('GET /v1/health over in-process HTTP against a real PostgreSQL test dat
     });
 
     it('keeps the previous success time when later requests fail or return an invalid body', async () => {
-      const app = createApp({ db: createHealthProbe(db.pool), upstream, clock });
+      const app = createApp({
+        db: createHealthProbe(db.pool),
+        upstream,
+        clock,
+        publicMarketStore: memoryMarketSnapshots(),
+      });
       await call(app, '/v1/funds/search?q=000001');
       clock.set('2026-11-06T13:10:00.000Z');
       upstream.use(upstreamDown());
@@ -266,6 +284,7 @@ describe('GET /v1/health over in-process HTTP against a real PostgreSQL test dat
       upstream.use(() => '{"ErrCode":1,"Datas":null}');
       await call(app, '/v1/funds/search?q=zzzzqqqxx', 502);
       upstream.use(() => new UpstreamError('http_status', 'recorded 500', 500));
+      await app.refreshPublicMarket!();
       await call(app, '/v1/market/indices');
       const body = await health(app);
       expect(body.upstreams).toEqual({
@@ -320,7 +339,13 @@ describe('GET /v1/health over in-process HTTP against a real PostgreSQL test dat
         'keeps %s at null after %s leave every index unavailable',
         async (source, _what, replay) => {
           upstream.use(replay);
-          const app = createApp({ db: createHealthProbe(db.pool), upstream, clock });
+          const app = createApp({
+            db: createHealthProbe(db.pool),
+            upstream,
+            clock,
+            publicMarketStore: memoryMarketSnapshots(),
+          });
+          await app.refreshPublicMarket!();
           const res = await app.request('/v1/market/indices');
           expect(res.status).toBe(200);
           const body = (await res.json()) as { items: { available: boolean }[] };
@@ -391,8 +416,14 @@ describe('GET /v1/health over in-process HTTP against a real PostgreSQL test dat
     });
 
     it('does not refresh the time when a request is answered from cache', async () => {
-      const app = createApp({ db: createHealthProbe(db.pool), upstream, clock });
+      const app = createApp({
+        db: createHealthProbe(db.pool),
+        upstream,
+        clock,
+        publicMarketStore: memoryMarketSnapshots(),
+      });
       upstream.use(quoteSamples);
+      await app.refreshPublicMarket!();
       await call(app, '/v1/market/indices');
       clock.set('2026-11-06T13:01:00.000Z');
       await call(app, '/v1/market/indices');

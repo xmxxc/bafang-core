@@ -4,7 +4,8 @@ import type { Quote } from './quote';
 import { marketStatus, type MarketStatus } from './status';
 import { fetchTencentQuotes } from './tencent';
 import { fetchThsQuote } from './ths';
-import { UpstreamError, type UpstreamFetcher } from './upstream';
+import { UpstreamError, withDeadline, type UpstreamFetcher } from './upstream';
+import type { SnapshotEntry } from './snapshot-store';
 
 export type IndexMarket = 'cn' | 'hk';
 export type QuoteSource = 'tencent' | 'ths';
@@ -19,7 +20,7 @@ interface IndexDefinition {
 }
 
 /** 大盘指数：固定这四个，顺序即返回顺序。 */
-const INDICES: readonly IndexDefinition[] = [
+export const INDICES: readonly IndexDefinition[] = [
   { code: '000001.SH', name: '上证指数', market: 'cn', tencent: 'sh000001', ths: 'zs_1A0001' },
   { code: '399001.SZ', name: '深证成指', market: 'cn', tencent: 'sz399001', ths: 'zs_399001' },
   { code: '399006.SZ', name: '创业板指', market: 'cn', tencent: 'sz399006', ths: 'zs_399006' },
@@ -145,6 +146,8 @@ async function resolveQuotes(
   indices: readonly IndexDefinition[],
   now: Date,
   deps: IndexServiceDeps,
+  accept = (index: IndexDefinition, quote: Quote | null) => trusted(index, quote, now, deps),
+  preferred: (index: IndexDefinition, quote: Quote) => boolean = () => true,
 ): Promise<ResolvedQuote[]> {
   let primary = new Map<string, Quote | null>();
   try {
@@ -159,10 +162,14 @@ async function resolveQuotes(
 
   const resolved = await Promise.all(
     indices.map(async (index): Promise<ResolvedQuote> => {
-      const fromPrimary = trusted(index, primary.get(index.tencent) ?? null, now, deps);
+      const fromPrimary = accept(index, primary.get(index.tencent) ?? null);
+      if (!fromPrimary || !preferred(index, fromPrimary)) {
+        const fromBackup = accept(index, await fetchBackup(index, deps));
+        if (fromBackup && (!fromPrimary || preferred(index, fromBackup))) {
+          return { quote: fromBackup, source: 'ths', fallback: true };
+        }
+      }
       if (fromPrimary) return { quote: fromPrimary, source: 'tencent', fallback: false };
-      const fromBackup = trusted(index, await fetchBackup(index, deps), now, deps);
-      if (fromBackup) return { quote: fromBackup, source: 'ths', fallback: true };
       return { quote: null, source: null, fallback: true };
     }),
   );
@@ -219,7 +226,7 @@ function sessionDate(market: IndexMarket, now: Date, deps: IndexServiceDeps): st
   return shanghaiDate(day);
 }
 
-function statusOf(market: IndexMarket, now: Date, deps: IndexServiceDeps): MarketStatus {
+export function statusOf(market: IndexMarket, now: Date, deps: IndexServiceDeps): MarketStatus {
   if (market === 'cn') return marketStatus(now, deps.calendar);
   if (!deps.hkCalendar.isTradingDay(now)) return 'holiday';
   const minutes = shanghaiMinutesOfDay(now);
@@ -227,6 +234,66 @@ function statusOf(market: IndexMarket, now: Date, deps: IndexServiceDeps): Marke
   if (minutes < session.open) return 'pre_market';
   if (minutes >= session.close) return 'closed';
   return 'trading';
+}
+
+/** 午休只暂停采集，HTTP 状态沿用既有四态枚举。 */
+export function indexCollectionSession(market: IndexMarket, now: Date, deps: IndexServiceDeps) {
+  const calendar = calendarOf(market, deps);
+  const session = sessionOf(market, now, deps);
+  const minute = shanghaiMinutesOfDay(now);
+  const tradingDay = calendar.isTradingDay(now);
+  const afternoon = session.boundaries.length === 2 || minute >= session.boundaries[2]!;
+  const morning = minute < session.boundaries[1]!;
+  const live =
+    tradingDay && minute >= session.open && minute < session.close && (morning || afternoon);
+  const tradeDate = sessionDate(market, now, deps);
+  const dayStart = new Date(tradeDate + 'T00:00:00+08:00');
+  if (!calendar.isTradingDay(dayStart)) return null;
+  const closeAt = dayStart.getTime() + sessionOf(market, dayStart, deps).close * MINUTE_MS;
+  // 港股收市竞价在最后两分钟内随机结束。
+  const finalQuoteAt = closeAt - (market === 'hk' ? 2 * MINUTE_MS : 0);
+  return { tradeDate, live, closeAt, finalQuoteAt };
+}
+
+export async function collectMarketIndices(
+  indices: readonly IndexDefinition[],
+  sessions: ReadonlyMap<IndexMarket, ReturnType<typeof indexCollectionSession>>,
+  now: Date,
+  deps: IndexServiceDeps,
+  quoteTimeFloors: ReadonlyMap<IndexCode, number>,
+): Promise<SnapshotEntry[]> {
+  if (indices.length === 0) return [];
+  const resolved = await resolveQuotes(
+    indices,
+    now,
+    { ...deps, upstream: withDeadline(deps.upstream, 20_000) },
+    (index, quote) => {
+      const session = sessions.get(index.market);
+      if (!quote || !session || quote.tradeDate !== session.tradeDate) return null;
+      const time = quote.time.getTime();
+      if (time < (quoteTimeFloors.get(index.code) ?? -Infinity)) return null;
+      return time <= deps.clock.now().getTime() ? quote : null;
+    },
+    (index, quote) => {
+      const session = sessions.get(index.market)!;
+      return now.getTime() < session.closeAt || quote.time.getTime() >= session.finalQuoteAt;
+    },
+  );
+  return resolved.flatMap((result, i) => {
+    if (!result.quote) return [];
+    const index = indices[i]!;
+    return [
+      [
+        `index:${index.code}`,
+        {
+          tradeDate: result.quote.tradeDate,
+          quoteTime: result.quote.time.toISOString(),
+          collectedAt: deps.clock.now().toISOString(),
+          payload: toItem(index, result, now, deps),
+        },
+      ],
+    ];
+  });
 }
 
 /** 所属市场在 now 之后的下一个时段边界（含次日零点）的时间戳。 */
@@ -241,7 +308,7 @@ function nextBoundary(market: IndexMarket, now: Date, deps: IndexServiceDeps): n
   return Math.min(...candidates.filter((at) => at > now.getTime()));
 }
 
-function toItem(
+export function toItem(
   index: IndexDefinition,
   { quote, source, fallback }: ResolvedQuote,
   now: Date,

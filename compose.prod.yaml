@@ -1,7 +1,7 @@
-# 生产部署：core + PostgreSQL + Caddy（自动 HTTPS 反代）。说明见 docs/deployment.md。
+# 生产部署基础服务：core + PostgreSQL + Caddy。首页行情叠加 compose.prod.market.yaml（CD 自动处理）。
 #
 #   cp .env.production.example .env.production   # 填入真实值，不提交
-#   docker compose -f compose.prod.yaml --env-file .env.production up -d
+#   docker compose -f compose.prod.yaml -f compose.prod.market.yaml --env-file .env.production up -d
 #
 # 默认形态：只有 Caddy 对外暴露 80/443，core 与 PostgreSQL 只在 Compose 内部网络可达。
 # 部署在已有反向代理（nginx/宝塔）之后时：叠加 compose.prod.reverse-proxy.yaml，用 CORE_HOST_BIND
