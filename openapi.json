@@ -71,7 +71,7 @@
               "tencent",
               "ths"
             ],
-            "description": "各行情上游的最近成功时间（进程内记录，重启清空）：eastmoney 东方财富（搜索、基础信息、净值、重仓股名单、联接基金的相关 ETF），tiantian 天天基金估值，sina 新浪（估值、备用重仓股名单），tencent 腾讯行情（指数、重仓股、母 ETF），ths 同花顺行情（备用报价、分时）。交易所 ETF 名录（上交所、深交所）不在此列。"
+            "description": "各行情上游的最近成功时间（进程内记录，重启清空）：eastmoney 东方财富（搜索、基础信息、净值、重仓股名单、联接基金的相关 ETF、A 股首页行情），tiantian 天天基金估值，sina 新浪（估值、备用重仓股名单），tencent 腾讯行情（指数、重仓股、母 ETF），ths 同花顺行情（备用报价、分时）。交易所 ETF 名录（上交所、深交所）不在此列。"
           },
           "time": {
             "type": "string",
@@ -837,6 +837,356 @@
           "quoteTime",
           "source",
           "fallback"
+        ]
+      },
+      "MarketBreadth": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "eastmoney"
+            ],
+            "description": "东方财富"
+          },
+          "tradeDate": {
+            "type": "string",
+            "format": "date",
+            "description": "北京时间下的行情交易日"
+          },
+          "quoteTime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "纳入计算的行情中可核实的最新上游时刻；只知道交易日时为 null，跨页数据可能存在时间差"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Core 响应时间"
+          },
+          "excluded": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "all",
+              "sh",
+              "sz",
+              "bj"
+            ]
+          },
+          "up": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "down": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "flat": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "有有效行情的 A 股家数，等于 up + down + flat"
+          }
+        },
+        "required": [
+          "source",
+          "tradeDate",
+          "quoteTime",
+          "time",
+          "excluded",
+          "scope",
+          "up",
+          "down",
+          "flat",
+          "total"
+        ]
+      },
+      "MarketLeaders": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/MarketIndustryLeaders"
+          },
+          {
+            "$ref": "#/components/schemas/MarketStockLeaders"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "industry": "#/components/schemas/MarketIndustryLeaders",
+            "stock": "#/components/schemas/MarketStockLeaders"
+          }
+        }
+      },
+      "MarketIndustryLeaders": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "eastmoney"
+            ],
+            "description": "东方财富"
+          },
+          "tradeDate": {
+            "type": "string",
+            "format": "date",
+            "description": "北京时间下的行情交易日"
+          },
+          "quoteTime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "纳入计算的行情中可核实的最新上游时刻；只知道交易日时为 null，跨页数据可能存在时间差"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Core 响应时间"
+          },
+          "excluded": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "industry"
+            ]
+          },
+          "gainers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IndustryLeader"
+            },
+            "maxItems": 3
+          },
+          "losers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IndustryLeader"
+            },
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "source",
+          "tradeDate",
+          "quoteTime",
+          "time",
+          "excluded",
+          "type",
+          "gainers",
+          "losers"
+        ]
+      },
+      "IndustryLeader": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "六位证券代码或东方财富行业板块代码"
+          },
+          "name": {
+            "type": "string"
+          },
+          "changePercent": {
+            "type": "number",
+            "description": "带符号的涨跌幅，以百分比计，例如 1.25 代表 +1.25%"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "changePercent"
+        ]
+      },
+      "MarketStockLeaders": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "eastmoney"
+            ],
+            "description": "东方财富"
+          },
+          "tradeDate": {
+            "type": "string",
+            "format": "date",
+            "description": "北京时间下的行情交易日"
+          },
+          "quoteTime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "纳入计算的行情中可核实的最新上游时刻；只知道交易日时为 null，跨页数据可能存在时间差"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Core 响应时间"
+          },
+          "excluded": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "stock"
+            ]
+          },
+          "gainers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockLeader"
+            },
+            "maxItems": 3
+          },
+          "losers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockLeader"
+            },
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "source",
+          "tradeDate",
+          "quoteTime",
+          "time",
+          "excluded",
+          "type",
+          "gainers",
+          "losers"
+        ]
+      },
+      "StockLeader": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "六位证券代码或东方财富行业板块代码"
+          },
+          "name": {
+            "type": "string"
+          },
+          "changePercent": {
+            "type": "number",
+            "description": "带符号的涨跌幅，以百分比计，例如 1.25 代表 +1.25%"
+          },
+          "exchange": {
+            "type": "string",
+            "enum": [
+              "sh",
+              "sz",
+              "bj"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "changePercent",
+          "exchange"
+        ]
+      },
+      "MarketIndustryFundFlow": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "eastmoney"
+            ],
+            "description": "东方财富"
+          },
+          "tradeDate": {
+            "type": "string",
+            "format": "date",
+            "description": "北京时间下的行情交易日"
+          },
+          "quoteTime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "纳入计算的行情中可核实的最新上游时刻；只知道交易日时为 null，跨页数据可能存在时间差"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Core 响应时间"
+          },
+          "excluded": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+          },
+          "inflows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IndustryFundFlowItem"
+            },
+            "maxItems": 3
+          },
+          "outflows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IndustryFundFlowItem"
+            },
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "source",
+          "tradeDate",
+          "quoteTime",
+          "time",
+          "excluded",
+          "inflows",
+          "outflows"
+        ]
+      },
+      "IndustryFundFlowItem": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "东方财富行业板块代码"
+          },
+          "name": {
+            "type": "string"
+          },
+          "netInflowYuan": {
+            "type": "number",
+            "description": "当日累计主力净额，人民币元。正为净流入，负为净流出"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "netInflowYuan"
         ]
       },
       "StudioImportReport": {
@@ -4111,6 +4461,242 @@
           },
           "500": {
             "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/market/breadth": {
+      "get": {
+        "tags": [
+          "market"
+        ],
+        "summary": "A 股上涨、下跌、平盘家数",
+        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。择用东方财富可核实的行情，字段缺失不填零。按最新价与昨收的差统计，涵盖沪、深、北 A 股。排除无成交、缺有效现价/昨收/涨跌幅的股票。全市场统计须集齐三所数据。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "sh",
+                "sz",
+                "bj"
+              ],
+              "default": "all"
+            },
+            "required": false,
+            "name": "scope",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "行情家数",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketBreadth"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "查询参数无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "行情接口共享每客户端 IP 每分钟 60 次；Retry-After 为重试等待秒数",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "本模块行情不可用、不完整或交易日无法核实",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/market/leaders": {
+      "get": {
+        "tags": [
+          "market"
+        ],
+        "summary": "市场领涨与领跌",
+        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。择用东方财富可核实的行情，字段缺失不填零。行业为东方财富行业板块，个股覆盖沪深北 A 股。只对正涨跌幅及负涨跌幅各取最多三条，并列按证券代码。某方向无数据时可返回空数组。",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "industry",
+                "stock"
+              ],
+              "default": "industry"
+            },
+            "required": false,
+            "name": "type",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "上涨与下跌排行榜",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketLeaders"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "查询参数无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "行情接口共享每客户端 IP 每分钟 60 次；Retry-After 为重试等待秒数",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "本模块行情不可用、不完整或交易日无法核实",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/market/industry-fund-flow": {
+      "get": {
+        "tags": [
+          "market"
+        ],
+        "summary": "行业主力净流入与净流出前三",
+        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。择用东方财富可核实的行情，字段缺失不填零。按东方财富行业板块统计，覆盖范围由来源的行业板块和资金模型决定。主力净额为超大单及大单的净额合计，单位人民币元。正额降序、负额升序，各取最多三条，零不入榜。",
+        "responses": {
+          "200": {
+            "description": "行业资金流排行榜",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketIndustryFundFlow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "查询参数无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "行情接口共享每客户端 IP 每分钟 60 次；Retry-After 为重试等待秒数",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "本模块行情不可用、不完整或交易日无法核实",
             "content": {
               "application/json": {
                 "schema": {
