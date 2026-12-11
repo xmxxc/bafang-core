@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp, type AppDeps } from '../../src/app';
-import { createHealthProbe } from '../../src/db';
+import { createIndexService } from '../../src/market/indices';
 import { UpstreamError } from '../../src/market/upstream';
 import type { MarketIndexResponse, MarketIndicesResponse } from '../../src/routes/market-indices';
 import { ChineseTradingCalendar, HongKongTradingCalendar } from '../../src/trading-calendar';
@@ -14,7 +14,6 @@ import {
   upstreamDown,
   type Replay,
 } from '../support/recorded-upstream';
-import { createTestSchema, dropTestSchema, type TestSchema } from '../support/test-db';
 
 function movableClock(iso: string) {
   let now = new Date(iso);
@@ -158,25 +157,21 @@ function shippedCalendars(): Pick<AppDeps, 'tradingCalendar' | 'hkTradingCalenda
   };
 }
 
-describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL test database', () => {
-  let db: TestSchema;
+describe('Index quotes for authenticated services', () => {
   let upstream: RecordedUpstream;
   let clock: ReturnType<typeof movableClock>;
 
-  function app(deps: AppDeps = {}) {
-    return createApp({
-      db: createHealthProbe(db.pool),
+  function service(deps: AppDeps = {}) {
+    return createIndexService({
       upstream,
       clock,
-      tradingCalendar: new ChineseTradingCalendar(),
-      ...deps,
+      calendar: deps.tradingCalendar ?? new ChineseTradingCalendar(),
+      hkCalendar: deps.hkTradingCalendar ?? new HongKongTradingCalendar(),
     });
   }
 
-  async function indices(target = app()): Promise<MarketIndicesResponse> {
-    const res = await target.request('/v1/market/indices');
-    expect(res.status).toBe(200);
-    return (await res.json()) as MarketIndicesResponse;
+  async function indices(target = service()): Promise<MarketIndicesResponse> {
+    return { items: await target.list(), time: clock.now().toISOString() };
   }
 
   function byCode(body: MarketIndicesResponse, code: string): MarketIndexResponse {
@@ -185,15 +180,10 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
     return item;
   }
 
-  beforeEach(async () => {
-    db = await createTestSchema();
+  beforeEach(() => {
     upstream = new RecordedUpstream(quoteSamples);
     // Friday 2026-11-06 21:00 Asia/Shanghai — both markets have closed for the day.
     clock = movableClock('2026-11-06T13:00:00.000Z');
-  });
-
-  afterEach(async () => {
-    await dropTestSchema(db);
   });
 
   describe('primary source', () => {
@@ -240,7 +230,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
       expect(byCode(afternoon, 'HSI.HK').marketStatus).toBe('trading');
 
       clock.set('2026-11-06T08:15:00.000Z'); // Friday 16:15
-      expect(byCode(await indices(app()), 'HSI.HK').marketStatus).toBe('closed');
+      expect(byCode(await indices(service()), 'HSI.HK').marketStatus).toBe('closed');
     });
   });
 
@@ -435,7 +425,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
     it('treats an A-share weekday holiday from the trading calendar as holiday with the last close', async () => {
       clock.set('2026-11-09T02:00:00.000Z'); // Monday 10:00, closed for A-shares in this calendar
       const body = await indices(
-        app({ tradingCalendar: new ChineseTradingCalendar(['2026-11-09']) }),
+        service({ tradingCalendar: new ChineseTradingCalendar(['2026-11-09']) }),
       );
       for (const code of ['000001.SH', '399001.SZ', '399006.SZ']) {
         expect(byCode(body, code)).toMatchObject({
@@ -503,7 +493,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
       // 2026-10-19 (Mon) is 重阳节翌日 in the shipped Hong Kong calendar; A-shares trade that day.
       clock.set('2026-10-19T02:00:00.000Z');
       upstream.use(redated({ tencent: { cn: '20261019', hk: '20261016' } }));
-      const body = await indices(app(shippedCalendars()));
+      const body = await indices(service(shippedCalendars()));
       expect(byCode(body, 'HSI.HK')).toMatchObject({
         marketStatus: 'holiday',
         available: true,
@@ -526,7 +516,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
       // 2026-10-05 (Mon) is 国庆节 for A-shares (last session 09-30) but a Hong Kong trading day.
       clock.set('2026-10-05T02:00:00.000Z');
       upstream.use(redated({ tencent: { cn: '20260930', hk: '20261005' } }));
-      const body = await indices(app(shippedCalendars()));
+      const body = await indices(service(shippedCalendars()));
       expect(byCode(body, 'HSI.HK')).toMatchObject({
         marketStatus: 'trading',
         available: true,
@@ -549,10 +539,10 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
       const calendars = shippedCalendars();
 
       clock.set('2026-12-24T03:00:00.000Z'); // 11:00 — morning session
-      expect(byCode(await indices(app(calendars)), 'HSI.HK').marketStatus).toBe('trading');
+      expect(byCode(await indices(service(calendars)), 'HSI.HK').marketStatus).toBe('trading');
 
       clock.set('2026-12-24T06:00:00.000Z'); // 14:00 — the half-day has closed
-      const body = await indices(app(calendars));
+      const body = await indices(service(calendars));
       expect(byCode(body, 'HSI.HK')).toMatchObject({
         marketStatus: 'closed',
         available: true,
@@ -567,7 +557,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
 
   describe('caching', () => {
     it('serves cached quotes for a few minutes after the close, then refetches', async () => {
-      const target = app();
+      const target = service();
       const first = await indices(target);
       upstream.use(upstreamDown());
 
@@ -581,7 +571,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
 
     it('caches quotes for only seconds during trading hours', async () => {
       clock.set('2026-11-06T02:00:00.000Z');
-      const target = app();
+      const target = service();
       const first = await indices(target);
       upstream.use(upstreamDown());
 
@@ -593,7 +583,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
     });
 
     it('retries soon after both sources fail instead of caching unavailable for long', async () => {
-      const target = app();
+      const target = service();
       upstream.use(upstreamDown());
       expect(byCode(await indices(target), '000001.SH').available).toBe(false);
 
@@ -606,7 +596,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
     });
 
     it('caches the backup result with the same lifetime as the primary', async () => {
-      const target = app();
+      const target = service();
       upstream.use(hostDown(TENCENT, quoteSamples));
       expect(byCode(await indices(target), 'HSI.HK').source).toBe('ths');
 
@@ -618,9 +608,9 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
     });
   });
 
-  describe('caching across session boundaries (same app instance)', () => {
+  describe('caching across session boundaries (same service instance)', () => {
     it('re-evaluates status and refetches quotes when the market opens', async () => {
-      const target = app();
+      const target = service();
       clock.set('2026-11-09T01:29:50.000Z'); // Monday 09:29:50 — pre-market, Friday's close
       const before = await indices(target);
       for (const code of CODES) {
@@ -644,7 +634,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
     });
 
     it('re-evaluates status and refetches quotes at the A-share close, keeping the Hong Kong cache', async () => {
-      const target = app();
+      const target = service();
       clock.set('2026-11-06T06:59:55.000Z'); // Friday 14:59:55
       const before = await indices(target);
       expect(byCode(before, '000001.SH').marketStatus).toBe('trading');
@@ -661,7 +651,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
     });
 
     it('re-evaluates status and refetches quotes when the trading day rolls over at midnight', async () => {
-      const target = app();
+      const target = service();
       clock.set('2026-11-06T15:58:00.000Z'); // Friday 23:58 — closed
       expect(byCode(await indices(target), '000001.SH').marketStatus).toBe('closed');
 
@@ -674,7 +664,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
     });
 
     it('re-evaluates the Hong Kong status at its 16:10 close', async () => {
-      const target = app();
+      const target = service();
       clock.set('2026-11-06T08:05:00.000Z'); // Friday 16:05 — Hong Kong closing auction
       expect(byCode(await indices(target), 'HSI.HK').marketStatus).toBe('trading');
       upstream.use(upstreamDown());
@@ -684,7 +674,7 @@ describe('GET /v1/market/indices over in-process HTTP against a real PostgreSQL 
   });
 
   it('documents the route and its schemas in the OpenAPI document', async () => {
-    const res = await app().request('/v1/openapi');
+    const res = await createApp().request('/v1/openapi');
     const doc = (await res.json()) as {
       paths: Record<string, { get?: { responses: Record<string, unknown> } }>;
       components: { schemas: Record<string, unknown> };

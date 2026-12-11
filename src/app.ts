@@ -60,7 +60,8 @@ import { createNavService } from './market/nav';
 import { createEstimateService } from './market/estimates';
 import { marketStatus } from './market/status';
 import { createIndexService } from './market/indices';
-import { createMarketBoardService } from './market/board';
+import { createPublicMarketCollector, createPublicMarketReader } from './market/public-market';
+import type { SnapshotStore } from './market/snapshot-store';
 import { registerMcp } from './mcp';
 import { HttpUpstreamFetcher, UpstreamError, type UpstreamFetcher } from './market/upstream';
 import { trackUpstreamHealth, UpstreamHealth } from './market/upstream-health';
@@ -172,6 +173,7 @@ export interface AppDeps {
   hkTradingCalendar?: SessionCalendar;
   /** 统一上游抓取适配器；测试时整体替换为录制样本。 */
   upstream?: UpstreamFetcher;
+  publicMarketStore?: SnapshotStore;
   /** 一次重仓股查询全部上游调用的共同期限（毫秒），默认 45 秒；测试用短期限。 */
   holdingsDeadlineMs?: number;
 }
@@ -230,6 +232,7 @@ export type App = OpenAPIHono & {
   /** 进程内手动补跑交易确认；测试和 CLI 复用同一入口。 */
   settlementJob: SettlementJob | null;
   runSettlement(): Promise<SettlementSummary>;
+  refreshPublicMarket: (() => Promise<void>) | null;
 };
 
 export function createApp(deps: AppDeps = {}): App {
@@ -453,12 +456,14 @@ export function createApp(deps: AppDeps = {}): App {
     );
   });
 
-  const indices = createIndexService({
+  const indexDeps = {
     upstream,
     clock: resolved.clock,
     calendar: resolved.tradingCalendar,
     hkCalendar: resolved.hkTradingCalendar,
-  });
+  };
+  const indices = createIndexService(indexDeps);
+  const publicMarket = createPublicMarketReader(indexDeps, deps.publicMarketStore);
   registerMcp(app, {
     database: resolved.database,
     clock: resolved.clock,
@@ -470,25 +475,18 @@ export function createApp(deps: AppDeps = {}): App {
     indices,
   });
   app.openapi(marketIndicesRoute, async (c) => {
-    const items = await indices.list();
-    return c.json({ items, time: resolved.clock.now().toISOString() }, 200);
+    const now = resolved.clock.now();
+    return c.json({ items: await publicMarket.indexItems(now), time: now.toISOString() }, 200);
   });
 
-  const board = createMarketBoardService({
-    upstream: deps.upstream
-      ? upstream
-      : trackUpstreamHealth(new HttpUpstreamFetcher({ retries: 0 }), upstreamHealth),
-    clock: resolved.clock,
-    calendar: resolved.tradingCalendar,
-  });
   app.openapi(marketBreadthRoute, async (c) => {
-    return c.json(await board.breadth(c.req.valid('query').scope), 200);
+    return c.json(await publicMarket.breadth(c.req.valid('query').scope), 200);
   });
   app.openapi(marketLeadersRoute, async (c) => {
-    return c.json(await board.leaders(c.req.valid('query').type), 200);
+    return c.json(await publicMarket.leaders(c.req.valid('query').type), 200);
   });
   app.openapi(marketIndustryFundFlowRoute, async (c) => {
-    return c.json(await board.industryFundFlow(), 200);
+    return c.json(await publicMarket.industryFundFlow(), 200);
   });
 
   const auth: AuthService | null = resolved.database
@@ -1045,6 +1043,15 @@ export function createApp(deps: AppDeps = {}): App {
 
   const runtime = app as App;
   runtime.recurringPlans = recurringPlans;
+  runtime.refreshPublicMarket = deps.publicMarketStore
+    ? createPublicMarketCollector(
+        indexDeps,
+        deps.upstream
+          ? upstream
+          : trackUpstreamHealth(new HttpUpstreamFetcher({ retries: 0 }), upstreamHealth),
+        deps.publicMarketStore,
+      )
+    : null;
   runtime.settlementJob = settlementJob;
   runtime.runSettlement = () =>
     settlementJob?.run() ?? Promise.resolve({ confirmed: 0, pending: 0, failed: 0, failures: [] });

@@ -20,7 +20,7 @@ const metadata = {
   }),
 };
 
-const MarketBreadthSchema = z
+export const MarketBreadthSchema = z
   .object({
     ...metadata,
     source: stockSource,
@@ -42,7 +42,7 @@ const LeaderSchema = z.object({
 
 const StockLeaderSchema = LeaderSchema.extend({ exchange: ExchangeSchema }).openapi('StockLeader');
 const IndustryLeaderSchema = LeaderSchema.openapi('IndustryLeader');
-const MarketLeadersSchema = z
+export const MarketLeadersSchema = z
   .discriminatedUnion('type', [
     z
       .object({
@@ -75,7 +75,7 @@ const FlowItemSchema = z
   })
   .openapi('IndustryFundFlowItem');
 
-const MarketIndustryFundFlowSchema = z
+export const MarketIndustryFundFlowSchema = z
   .object({
     ...metadata,
     source: z.literal('eastmoney'),
@@ -96,7 +96,7 @@ const failures = {
   502: { description: '本模块行情不可用、不完整或交易日无法核实', content: errorContent },
 };
 const common =
-  '匿名可用。开盘后使用当日，盘前与休市使用最近交易日。行情须可核实交易日，字段缺失不填零。';
+  '匿名可用。读取后台保存的最近有效快照，交易日和行情时刻以原报价为准。快照缺失或暂不可读取时返回 502。';
 
 export const marketBreadthRoute = createRoute({
   method: 'get',

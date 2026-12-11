@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
 import { UpstreamError } from '../../src/market/upstream';
+import { memoryMarketSnapshots } from '../support/market-snapshots';
 import { ChineseTradingCalendar } from '../../src/trading-calendar';
 
 const now = '2026-12-11T07:20:00Z';
@@ -99,14 +100,31 @@ function scenario(override: (url: URL) => Promise<string | void> = async () => u
   const app = createApp({
     clock: { now: () => time },
     tradingCalendar: new ChineseTradingCalendar([]),
-    upstream: { fetchText },
+    publicMarketStore: memoryMarketSnapshots(),
+    upstream: {
+      fetchText: (request) => {
+        const url = new URL(request.url);
+        if (/^\/q=(sh000001|sz399001|sz399006|hkHSI)/.test(url.pathname)) {
+          return Promise.resolve('');
+        }
+        if (url.hostname.includes('10jqka.com.cn')) {
+          return Promise.reject(new UpstreamError('bad_response', 'index fixture omitted'));
+        }
+        return fetchText(request);
+      },
+    },
   });
-  return { app, fetchText, setTime: (iso: string) => (time = new Date(iso)) };
+  return {
+    app,
+    refresh: app.refreshPublicMarket!,
+    fetchText,
+    setTime: (iso: string) => (time = new Date(iso)),
+  };
 }
 
 describe('首页行情 HTTP 接口', () => {
   it('逐行剔除缺代码行业并按整数分核验两分钱边界', async () => {
-    const { app } = scenario(async (url) => {
+    const { app, refresh } = scenario(async (url) => {
       if (!url.searchParams.has('extraCols')) return;
       const base = {
         ...industry('BK0001', 1, 150000000.03),
@@ -119,6 +137,7 @@ describe('首页行情 HTTP 接口', () => {
         { ...base, BOARD_INNER_CODE: '03', INDEX_CODE: 'BK0003', MAIN_NETINFLOW: 150000000.04 },
       ]);
     });
+    await refresh();
     expect(await (await app.request(paths.flow)).json()).toMatchObject({
       excluded: 2,
       inflows: [{ code: 'BK0001', netInflowYuan: 150000000.03 }],
@@ -127,7 +146,7 @@ describe('首页行情 HTTP 接口', () => {
   });
 
   it('周末查询剔除跨日伪时间和幅度矛盾的股票', async () => {
-    const { app, setTime } = scenario(async (url) => {
+    const { app, refresh, setTime } = scenario(async (url) => {
       if (!url.pathname.startsWith('/q=bj')) return;
       return [
         quoteLine('bj920001', 88, 100, '10.01'),
@@ -136,6 +155,7 @@ describe('首页行情 HTTP 接口', () => {
       ].join('\n');
     });
     setTime('2026-12-12T04:00:00Z');
+    await refresh();
     expect(await (await app.request(paths.breadth + '?scope=bj')).json()).toMatchObject({
       excluded: 2,
       total: 1,
@@ -146,19 +166,20 @@ describe('首页行情 HTTP 接口', () => {
 
   it('午休边界解除新浪名册的失败退避', async () => {
     let attempts = 0;
-    const { app, setTime } = scenario(async (url) => {
+    const { refresh, setTime } = scenario(async (url) => {
       if (url.pathname.endsWith('getHQNodeStockCount') && ++attempts === 1)
         throw new UpstreamError('bad_response', 'unavailable');
     });
     setTime('2026-12-11T03:29:59Z');
-    await app.request(paths.breadth);
+    await refresh();
     setTime('2026-12-11T03:30:00Z');
-    await app.request(paths.breadth);
+    await refresh();
     expect(attempts).toBe(2);
   });
 
   it('覆盖沪深北，排除停牌、缺涨跌、过期报价和非 A 股，并发请求复用行情', async () => {
-    const { app, fetchText } = scenario();
+    const { app, refresh, fetchText } = scenario();
+    await refresh();
     const [all, sh, bj, stockLeaders] = await Promise.all([
       app.request(paths.breadth),
       app.request(paths.breadth + '?scope=sh'),
@@ -188,11 +209,12 @@ describe('首页行情 HTTP 接口', () => {
       ],
       losers: [{ code: '920002' }, { code: '000001' }],
     });
-    expect(fetchText).toHaveBeenCalledTimes(5);
+    expect(fetchText).toHaveBeenCalledTimes(6);
   });
 
   it('逐模块处理字段缺失，资金按净额方向和元单位独立排行', async () => {
-    const { app, fetchText } = scenario();
+    const { app, refresh, fetchText } = scenario();
+    await refresh();
     const leaders = await app.request(paths.leaders);
     expect(await leaders.json()).toMatchObject({
       type: 'industry',
@@ -210,27 +232,29 @@ describe('首页行情 HTTP 接口', () => {
       ],
       outflows: [{ code: 'BK0002', netInflowYuan: -300_000_000 }],
     });
-    expect(fetchText).toHaveBeenCalledTimes(1);
+    expect(fetchText).toHaveBeenCalledTimes(6);
   });
 
   it('拒绝不完整的全市场，同时保留其他市场和模块，失败退避后重试', async () => {
     let unavailable = true;
-    const { app, setTime } = scenario(async (url) => {
+    const { app, refresh, setTime } = scenario(async (url) => {
       if (unavailable && url.pathname.startsWith('/q=bj')) {
         return stockQuotes.bj920001;
       }
     });
+    await refresh();
     expect((await app.request(paths.breadth)).status).toBe(502);
     expect((await app.request(paths.breadth + '?scope=sz')).status).toBe(200);
     expect((await app.request(paths.flow)).status).toBe(200);
     unavailable = false;
     expect((await app.request(paths.breadth)).status).toBe(502);
     setTime('2026-12-11T07:22:01Z');
+    await refresh();
     expect((await app.request(paths.breadth)).status).toBe(200);
   });
 
   it('保留有效行业涨跌，有冲突或缺分档的资金返回缺数', async () => {
-    const { app, fetchText } = scenario(async (url) => {
+    const { app, refresh, fetchText } = scenario(async (url) => {
       if (!url.searchParams.has('extraCols')) return;
       return report([
         industry('BK0001', 1, 10_000),
@@ -239,6 +263,7 @@ describe('首页行情 HTTP 接口', () => {
         { ...industry('BK0003', 1, 1_000), BOARD_NAME: null },
       ]);
     });
+    await refresh();
     const [leaders, flow] = await Promise.all([
       app.request(paths.leaders),
       app.request(paths.flow),
@@ -250,11 +275,11 @@ describe('首页行情 HTTP 接口', () => {
     });
     expect(flow.status).toBe(502);
     expect(await flow.json()).toMatchObject({ error: { code: 'upstream_unavailable' } });
-    expect(fetchText).toHaveBeenCalledTimes(1);
+    expect(fetchText).toHaveBeenCalledTimes(6);
   });
 
   it('累计所有页，校验资金组成并保留只有交易日的行情', async () => {
-    const { app } = scenario(async (url) => {
+    const { app, refresh } = scenario(async (url) => {
       if (!url.searchParams.has('extraCols')) return;
       const day = { QUOTE_STAMP: 0, TRADE_DATE: 20261211 };
       const board = { ...industry('BK0001', 1, 10_000), ...day };
@@ -269,6 +294,7 @@ describe('首页行情 HTTP 接口', () => {
             2,
           );
     });
+    await refresh();
     const response = await app.request(paths.flow);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
@@ -282,13 +308,15 @@ describe('首页行情 HTTP 接口', () => {
   it('行业报表超时时个股仍可用，并限制行业等待时间', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     try {
-      const { app, fetchText } = scenario(async (url) => {
+      const { app, refresh, fetchText } = scenario(async (url) => {
         if (url.searchParams.has('extraCols')) return new Promise(() => {});
       });
-      const request = app.request(paths.flow);
+      const pending = refresh();
+      await vi.advanceTimersByTimeAsync(0);
       expect((await app.request(paths.leaders + '?type=stock')).status).toBe(200);
       await vi.advanceTimersByTimeAsync(7_001);
-      expect((await request).status).toBe(502);
+      await pending;
+      expect((await app.request(paths.flow)).status).toBe(502);
       expect(fetchText).toHaveBeenCalledTimes(6);
     } finally {
       vi.useRealTimers();
@@ -296,15 +324,20 @@ describe('首页行情 HTTP 接口', () => {
   });
 
   it('只接受预期交易日，周末及下一个盘前保留收盘快照', async () => {
-    const { app, setTime } = scenario();
+    const { app, refresh, setTime } = scenario();
     setTime('2026-12-12T03:00:00Z');
+    await refresh();
     expect(await (await app.request(paths.breadth)).json()).toMatchObject({
       tradeDate: '2026-12-11',
     });
     setTime('2026-12-14T01:29:59Z');
     expect((await app.request(paths.breadth)).status).toBe(200);
     setTime('2026-12-14T01:30:00Z');
-    expect((await app.request(paths.breadth)).status).toBe(502);
+    await refresh();
+    expect(await (await app.request(paths.breadth)).json()).toMatchObject({
+      tradeDate: '2026-12-11',
+      quoteTime: quote,
+    });
   });
 
   it('在实时 OpenAPI 中发布匿名 GET、默认值与各自的错误响应', async () => {
@@ -340,17 +373,19 @@ describe('首页行情 HTTP 接口', () => {
   });
 
   it('东财明确限流时不访问另一节点，并与现有市场路由共享限流', async () => {
-    const { app, fetchText } = scenario(async (url) => {
+    const { app, refresh, fetchText } = scenario(async (url) => {
       if (url.hostname === 'datacenter.eastmoney.com') {
         throw new UpstreamError('http_status', 'limited', 429);
       }
     });
     expect((await app.request(paths.breadth + '?scope=cn')).status).toBe(400);
     expect((await app.request(paths.leaders + '?type=sector')).status).toBe(400);
+    await refresh();
     expect((await app.request(paths.flow)).status).toBe(502);
-    expect(fetchText).toHaveBeenCalledTimes(1);
     expect((await app.request(paths.flow)).status).toBe(502);
-    expect(fetchText).toHaveBeenCalledTimes(1);
+    expect(
+      fetchText.mock.calls.filter(([request]) => request.url.includes('eastmoney.com')),
+    ).toHaveLength(1);
     for (let i = 0; i < 56; i++) {
       expect((await app.request('/v1/market/status')).status).toBe(200);
     }

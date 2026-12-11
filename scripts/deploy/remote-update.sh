@@ -4,13 +4,13 @@
 #   sh remote-update.sh <部署目录> <镜像名> <标签> [部署检查秒数] [回滚复检秒数]
 #
 # 通常由 scripts/deploy/deploy.sh 经 `ssh … sh -s -- … < remote-update.sh` 执行，脚本本身不需要放到 VPS 上。
-# 前提：部署目录里有 compose.prod.yaml 与 .env.production，镜像 <镜像名>:<标签> 已经 docker load 进来。
+# 前提：部署目录有 compose.prod.yaml、.env.production 和暂存的行情覆盖文件，core 与 Redis 镜像已导入。
 # 部署在已有反向代理之后时，目录里还要有 compose.prod.reverse-proxy.yaml，且 .env.production 设了非空的
 # CORE_HOST_BIND；本脚本检测到 CORE_HOST_BIND 后会自动叠加该覆盖文件。
 #
 # 流程：
 #   0. 在改动任何现场前，用 Compose 一次性解析并固定入口形态（是否叠加 compose.prod.reverse-proxy.yaml）
-#      与服务清单（是否含 migrate 服务）；解析失败立即终止。之后各阶段都用这份固定值，不再重复探测。
+#      和新旧服务清单；先验证 Redis 已从本地镜像启动并健康。
 #   1. 记录当前 core 容器实际运行的镜像 ID（不可变），打上本地标签 <镜像名>:rollback 作为回滚目标。
 #      不用标签字符串：同一标签重新 docker load 后会指向新镜像，旧容器却还在用原来的镜像
 #   2. 确保 postgres 运行并健康，以超级用户 postgres 备份业务库到 backups/pre-deploy-<时间>-<标签>.dump；
@@ -22,7 +22,7 @@
 #      （Compose 会再跑一次 migrate，已执行过的迁移不会重跑；旧 core 有 40 秒排空在途请求）
 #   5. 在容器内轮询 /v1/health，按墙钟截止时间判断：部署检查默认 180 秒，单次请求最多 5 秒且不超过剩余时间。
 #      截止时间从 up 返回后起算，旧 core 排空的时间不占用检查预算
-#   6. 通过：把新镜像名、标签写回 .env.production，之后手动执行 Compose 也用新版本
+#   6. 通过：启用行情覆盖文件，并把新镜像名、标签写回 .env.production
 #      core 创建/启动失败或健康检查不过：打印日志，停止 core（同样 40 秒宽限），用 <镜像名>:rollback 重建容器并复检（默认 120 秒），
 #      通过后把 .env.production 写成 <镜像名>:rollback，然后以非零退出
 #   成功部署和成功回滚后都核对：.env.production 展开出的镜像 ID 必须等于运行中 core 的镜像 ID
@@ -37,7 +37,7 @@ set -eu
 DB_READY_TIMEOUT=120
 
 # 停止旧 core 的宽限（秒），与 compose.prod.yaml 的 stop_grace_period 一致：core 排空最多 30 秒，
-# 超过宽限 Docker 才 SIGKILL。CD 不同步 compose 文件，VPS 上的副本可能没有 stop_grace_period，
+# 超过宽限 Docker 才 SIGKILL。VPS 上的 base Compose 副本可能没有 stop_grace_period，
 # 所以每次停止或替换 core 都显式带这个超时，不依赖 Compose 默认的 10 秒。
 CORE_STOP_TIMEOUT=40
 
@@ -51,7 +51,11 @@ fail() {
 # 全局固定值：main 一开始（任何现场变更前）由 resolve_entry 解析一次，贯穿整次部署；
 # 之后 dc()/wait_healthy() 只执行、不再重复探测，避免切换后某次探测失败绕过回滚或误报。
 compose_files=
+base_files=
+rollback_files=
 has_migrate=
+MARKET_INCOMING=.compose.prod.market.incoming.yaml
+MARKET_ACTIVE=compose.prod.market.yaml
 
 # 在首次改动现场前解析并固定：入口形态（compose 文件列表）与服务清单（是否含 migrate 服务）。
 # 判定失败（Compose config 退出非零、探针字段缺失、服务清单读取失败）返回非零，由 main 直接终止；
@@ -66,9 +70,18 @@ resolve_entry() {
   else
     compose_files='-f compose.prod.yaml'
   fi
-  # 服务清单单独解析一次，退出非零即失败（不能由管道吞掉）；「没有 migrate」是有效的历史形态。
+  base_files=$compose_files
+  rollback_files=$base_files
+  if [ -f "$MARKET_ACTIVE" ]; then
+    rollback_files="$rollback_files -f $MARKET_ACTIVE"
+  fi
+  # shellcheck disable=SC2086 # Compose 文件参数由本脚本固定
+  docker compose $rollback_files --env-file .env.production config --quiet || return 1
+  compose_files="$compose_files -f $MARKET_INCOMING"
+  # 不输出渲染后的配置（其中有数据库和登录凭据）。
   # shellcheck disable=SC2086 # $compose_files 是待展开的 -f 参数
   services=$(docker compose $compose_files --env-file .env.production config --services) || return 1
+  printf '%s\n' "$services" | grep -qx redis || return 1
   if printf '%s\n' "$services" | grep -qx migrate; then
     has_migrate=1
   else
@@ -194,6 +207,7 @@ main() {
 
   cd "$deploy_path" || fail "部署目录不存在：$deploy_path"
   [ -f compose.prod.yaml ] || fail "$deploy_path 下缺少 compose.prod.yaml"
+  [ -f "$MARKET_INCOMING" ] || fail "缺少暂存的行情 Compose 覆盖文件 $MARKET_INCOMING"
   [ -f .env.production ] || fail "$deploy_path 下缺少 .env.production（见 docs/deployment.md 的首次部署）"
 
   # 在改动任何现场前，一次性解析并固定入口形态与服务清单；失败立即终止，不碰容器/标签/环境文件。
@@ -216,6 +230,13 @@ main() {
     log "当前没有 core 容器，本次失败时无法回滚"
   fi
 
+  log "从已导入的镜像启动 Redis，等待健康（最多 ${DB_READY_TIMEOUT}s）"
+  if ! dc up -d --no-build --pull never --wait --wait-timeout "$DB_READY_TIMEOUT" redis; then
+    dc logs --no-color --tail 30 redis || true
+    record "$image:$tag" redis-failed
+    fail "Redis 未就绪，core 未切换"
+  fi
+
   backup_database
 
   # 先单独迁移：失败时旧 core 不受影响，继续服务。
@@ -233,7 +254,8 @@ main() {
 
   log "切换到 $image:$tag，健康检查上限 ${health_timeout}s"
   if switch_to "$image" "$tag"; then
-    if wait_healthy "$health_timeout"; then
+    if wait_healthy "$health_timeout" && mv -f "$MARKET_INCOMING" "$MARKET_ACTIVE"; then
+      compose_files="$base_files -f $MARKET_ACTIVE"
       persist BAFANG_CORE_IMAGE "$image"
       persist BAFANG_CORE_TAG "$tag"
       check_persisted
@@ -251,6 +273,7 @@ main() {
 
   [ -n "$prev_id" ] || fail "没有可回滚的旧版本，core 已停止，请手动处理"
 
+  compose_files=$rollback_files
   log "回滚到 $rollback_ref（$prev_id，只换镜像，不恢复数据库），复检上限 ${rollback_timeout}s"
   if switch_to "$image" rollback && wait_healthy "$rollback_timeout"; then
     record "$prev_ref@$prev_id" rolled-back
