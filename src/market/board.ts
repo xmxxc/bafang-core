@@ -2,13 +2,14 @@ import { shanghaiDate, shanghaiMinutesOfDay, type Clock } from '../clock';
 import type { TradingCalendar } from '../trading-calendar';
 import {
   EXCHANGES,
-  fetchEastmoneyBoard,
   type BoardSnapshot,
   type Exchange,
   type FlowItem,
   type StockItem,
   type StockQuote,
-} from './eastmoney-board';
+} from './board-data';
+import { fetchEastmoneyIndustryBoards } from './eastmoney-board';
+import { fetchSinaStockRoster, fetchTencentStockBoard } from './tencent-board';
 import { UpstreamError, type UpstreamFetcher } from './upstream';
 
 export type BoardScope = 'all' | Exchange;
@@ -31,7 +32,7 @@ const DAY_MS = 24 * 60 * MINUTE_MS;
 const OPEN = 9 * 60 + 30;
 const CLOSE = 15 * 60;
 const BOUNDARIES = [OPEN, 11 * 60 + 30, 13 * 60, CLOSE, 24 * 60];
-const FAILURE_TTL_MS = 10_000;
+const FAILURE_TTL_MS = 120_000;
 
 function sessionOf(now: Date, calendar: TradingCalendar): Session {
   const minute = shanghaiMinutesOfDay(now);
@@ -42,12 +43,13 @@ function sessionOf(now: Date, calendar: TradingCalendar): Session {
     ? midnight + BOUNDARIES.find((boundary) => boundary > minute)! * MINUTE_MS
     : midnight + DAY_MS;
   if (tradingDay && minute >= OPEN) {
-    return { tradeDate: today, until, ttl: minute < CLOSE ? 30_000 : 5 * MINUTE_MS };
+    const trading = minute < CLOSE && (minute < 11 * 60 + 30 || minute >= 13 * 60);
+    return { tradeDate: today, until, ttl: trading ? MINUTE_MS : 15 * MINUTE_MS };
   }
   for (let offset = 1; offset <= 31; offset++) {
     const day = new Date(now.getTime() - offset * DAY_MS);
     if (calendar.isTradingDay(day)) {
-      return { tradeDate: shanghaiDate(day), until, ttl: 5 * MINUTE_MS };
+      return { tradeDate: shanghaiDate(day), until, ttl: 15 * MINUTE_MS };
     }
   }
   throw new UpstreamError('bad_response', 'market board trading day unavailable');
@@ -78,7 +80,7 @@ function cached<T>(load: (date: string) => Promise<T>, clock: Clock) {
       },
       (error: unknown) => {
         if (error instanceof UpstreamError) {
-          current.expiresAt = Math.min(session.until, clock.now().getTime() + FAILURE_TTL_MS);
+          current.expiresAt = clock.now().getTime() + FAILURE_TTL_MS;
         } else if (entry === current) {
           entry = undefined;
         }
@@ -112,29 +114,41 @@ function priceLeaders<T extends { code: string; changePercent: number }>(rows: T
 }
 
 export function createMarketBoardService({ upstream, clock, calendar }: Dependencies) {
+  const roster = cached(() => fetchSinaStockRoster(upstream), clock);
+  const stock = (exchange: Exchange) =>
+    cached(async (date) => {
+      const symbols = await roster({ tradeDate: date, until: Infinity, ttl: Infinity });
+      return fetchTencentStockBoard(upstream, exchange, symbols[exchange], date, clock);
+    }, clock);
   const stocks = {
-    sh: cached((date) => fetchEastmoneyBoard(upstream, 'sh', date, clock), clock),
-    sz: cached((date) => fetchEastmoneyBoard(upstream, 'sz', date, clock), clock),
-    bj: cached((date) => fetchEastmoneyBoard(upstream, 'bj', date, clock), clock),
+    sh: stock('sh'),
+    sz: stock('sz'),
+    bj: stock('bj'),
   };
-  const industries = cached(
-    (date) => fetchEastmoneyBoard(upstream, 'industry', date, clock),
-    clock,
-  );
-  const flows = cached((date) => fetchEastmoneyBoard(upstream, 'flow', date, clock), clock);
+  const industries = cached((date) => fetchEastmoneyIndustryBoards(upstream, date, clock), clock);
 
   async function stockSnapshot(scope: BoardScope, session: Session) {
     if (scope !== 'all') return stocks[scope](session);
     return joinStocks(await Promise.all(EXCHANGES.map((exchange) => stocks[exchange](session))));
   }
 
-  function metadata(session: Session, snapshot: BoardSnapshot<unknown>) {
+  function metadata<T extends 'eastmoney' | 'tencent'>(
+    session: Session,
+    snapshot: BoardSnapshot<unknown>,
+    source: T,
+  ) {
     const now = clock.now();
     if (now.getTime() >= session.until) {
       throw new UpstreamError('bad_response', 'market board session changed during refresh');
     }
+    if (snapshot.rows.length === 0) {
+      throw new UpstreamError(
+        'bad_response',
+        'market board has no usable rows for the trading date',
+      );
+    }
     return {
-      source: 'eastmoney' as const,
+      source,
       tradeDate: session.tradeDate,
       quoteTime: snapshot.quoteTime === null ? null : new Date(snapshot.quoteTime).toISOString(),
       time: now.toISOString(),
@@ -153,13 +167,24 @@ export function createMarketBoardService({ upstream, clock, calendar }: Dependen
         if (direction < 0) down++;
       }
       const total = snapshot.rows.length;
-      return { scope, up, down, flat: total - up - down, total, ...metadata(session, snapshot) };
+      return {
+        scope,
+        up,
+        down,
+        flat: total - up - down,
+        total,
+        ...metadata(session, snapshot, 'tencent'),
+      };
     },
     async leaders(type: LeaderType) {
       const session = sessionOf(clock.now(), calendar);
       if (type === 'industry') {
-        const snapshot = await industries(session);
-        return { type, ...priceLeaders(snapshot.rows), ...metadata(session, snapshot) };
+        const { industry: snapshot } = await industries(session);
+        return {
+          type,
+          ...priceLeaders(snapshot.rows),
+          ...metadata(session, snapshot, 'eastmoney'),
+        };
       }
       const snapshot = await stockSnapshot('all', session);
       const { gainers, losers } = priceLeaders(snapshot.rows);
@@ -173,17 +198,17 @@ export function createMarketBoardService({ upstream, clock, calendar }: Dependen
         type,
         gainers: gainers.map(toItem),
         losers: losers.map(toItem),
-        ...metadata(session, snapshot),
+        ...metadata(session, snapshot, 'tencent'),
       };
     },
     async industryFundFlow() {
       const session = sessionOf(clock.now(), calendar);
-      const snapshot = await flows(session);
+      const { flow: snapshot } = await industries(session);
       const amount = (row: FlowItem) => row.netInflowYuan;
       return {
         inflows: top(snapshot.rows, amount, 1),
         outflows: top(snapshot.rows, amount, -1),
-        ...metadata(session, snapshot),
+        ...metadata(session, snapshot, 'eastmoney'),
       };
     },
   };

@@ -475,7 +475,9 @@ export function createApp(deps: AppDeps = {}): App {
   });
 
   const board = createMarketBoardService({
-    upstream,
+    upstream: deps.upstream
+      ? upstream
+      : trackUpstreamHealth(new HttpUpstreamFetcher({ retries: 0 }), upstreamHealth),
     clock: resolved.clock,
     calendar: resolved.tradingCalendar,
   });

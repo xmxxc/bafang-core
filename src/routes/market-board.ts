@@ -1,13 +1,12 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import { ErrorResponseSchema } from '../errors';
-import { EXCHANGES } from '../market/eastmoney-board';
+import { EXCHANGES } from '../market/board-data';
 
 const ExchangeSchema = z.enum(EXCHANGES);
 const ScopeSchema = z.enum(['all', ...EXCHANGES]);
 const LeaderTypeSchema = z.enum(['industry', 'stock']);
 const count = z.number().int().nonnegative();
 const metadata = {
-  source: z.literal('eastmoney').openapi({ description: '东方财富' }),
   tradeDate: z.string().date().openapi({ description: '北京时间下的行情交易日' }),
   quoteTime: z.string().datetime().nullable().openapi({
     description:
@@ -20,6 +19,7 @@ const metadata = {
 const MarketBreadthSchema = z
   .object({
     ...metadata,
+    source: z.literal('tencent').openapi({ description: '腾讯行情，股票名册来自新浪财经' }),
     scope: ScopeSchema,
     up: count,
     down: count,
@@ -43,6 +43,7 @@ const MarketLeadersSchema = z
     z
       .object({
         ...metadata,
+        source: z.literal('eastmoney'),
         type: z.literal('industry'),
         gainers: z.array(IndustryLeaderSchema).max(3),
         losers: z.array(IndustryLeaderSchema).max(3),
@@ -51,6 +52,7 @@ const MarketLeadersSchema = z
     z
       .object({
         ...metadata,
+        source: z.literal('tencent'),
         type: z.literal('stock'),
         gainers: z.array(StockLeaderSchema).max(3),
         losers: z.array(StockLeaderSchema).max(3),
@@ -72,6 +74,7 @@ const FlowItemSchema = z
 const MarketIndustryFundFlowSchema = z
   .object({
     ...metadata,
+    source: z.literal('eastmoney'),
     inflows: z.array(FlowItemSchema).max(3),
     outflows: z.array(FlowItemSchema).max(3),
   })
@@ -89,7 +92,7 @@ const failures = {
   502: { description: '本模块行情不可用、不完整或交易日无法核实', content: errorContent },
 };
 const common =
-  '匿名可用。开盘后使用当日，盘前与休市使用最近交易日。择用东方财富可核实的行情，字段缺失不填零。';
+  '匿名可用。开盘后使用当日，盘前与休市使用最近交易日。行情须可核实交易日，字段缺失不填零。';
 
 export const marketBreadthRoute = createRoute({
   method: 'get',

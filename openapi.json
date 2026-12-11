@@ -842,13 +842,6 @@
       "MarketBreadth": {
         "type": "object",
         "properties": {
-          "source": {
-            "type": "string",
-            "enum": [
-              "eastmoney"
-            ],
-            "description": "东方财富"
-          },
           "tradeDate": {
             "type": "string",
             "format": "date",
@@ -871,6 +864,13 @@
             "type": "integer",
             "minimum": 0,
             "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "tencent"
+            ],
+            "description": "腾讯行情，股票名册来自新浪财经"
           },
           "scope": {
             "type": "string",
@@ -900,11 +900,11 @@
           }
         },
         "required": [
-          "source",
           "tradeDate",
           "quoteTime",
           "time",
           "excluded",
+          "source",
           "scope",
           "up",
           "down",
@@ -932,13 +932,6 @@
       "MarketIndustryLeaders": {
         "type": "object",
         "properties": {
-          "source": {
-            "type": "string",
-            "enum": [
-              "eastmoney"
-            ],
-            "description": "东方财富"
-          },
           "tradeDate": {
             "type": "string",
             "format": "date",
@@ -962,6 +955,12 @@
             "minimum": 0,
             "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
           },
+          "source": {
+            "type": "string",
+            "enum": [
+              "eastmoney"
+            ]
+          },
           "type": {
             "type": "string",
             "enum": [
@@ -984,11 +983,11 @@
           }
         },
         "required": [
-          "source",
           "tradeDate",
           "quoteTime",
           "time",
           "excluded",
+          "source",
           "type",
           "gainers",
           "losers"
@@ -1018,13 +1017,6 @@
       "MarketStockLeaders": {
         "type": "object",
         "properties": {
-          "source": {
-            "type": "string",
-            "enum": [
-              "eastmoney"
-            ],
-            "description": "东方财富"
-          },
           "tradeDate": {
             "type": "string",
             "format": "date",
@@ -1048,6 +1040,12 @@
             "minimum": 0,
             "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
           },
+          "source": {
+            "type": "string",
+            "enum": [
+              "tencent"
+            ]
+          },
           "type": {
             "type": "string",
             "enum": [
@@ -1070,11 +1068,11 @@
           }
         },
         "required": [
-          "source",
           "tradeDate",
           "quoteTime",
           "time",
           "excluded",
+          "source",
           "type",
           "gainers",
           "losers"
@@ -1113,13 +1111,6 @@
       "MarketIndustryFundFlow": {
         "type": "object",
         "properties": {
-          "source": {
-            "type": "string",
-            "enum": [
-              "eastmoney"
-            ],
-            "description": "东方财富"
-          },
           "tradeDate": {
             "type": "string",
             "format": "date",
@@ -1143,6 +1134,12 @@
             "minimum": 0,
             "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
           },
+          "source": {
+            "type": "string",
+            "enum": [
+              "eastmoney"
+            ]
+          },
           "inflows": {
             "type": "array",
             "items": {
@@ -1159,11 +1156,11 @@
           }
         },
         "required": [
-          "source",
           "tradeDate",
           "quoteTime",
           "time",
           "excluded",
+          "source",
           "inflows",
           "outflows"
         ]
@@ -4478,7 +4475,7 @@
           "market"
         ],
         "summary": "A 股上涨、下跌、平盘家数",
-        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。择用东方财富可核实的行情，字段缺失不填零。按最新价与昨收的差统计，涵盖沪、深、北 A 股。排除无成交、缺有效现价/昨收/涨跌幅的股票。全市场统计须集齐三所数据。",
+        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。行情须可核实交易日，字段缺失不填零。按最新价与昨收的差统计，涵盖沪、深、北 A 股。排除无成交、缺有效现价/昨收/涨跌幅的股票。全市场统计须集齐三所数据。",
         "parameters": [
           {
             "schema": {
@@ -4563,7 +4560,7 @@
           "market"
         ],
         "summary": "市场领涨与领跌",
-        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。择用东方财富可核实的行情，字段缺失不填零。行业为东方财富行业板块，个股覆盖沪深北 A 股。只对正涨跌幅及负涨跌幅各取最多三条，并列按证券代码。某方向无数据时可返回空数组。",
+        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。行情须可核实交易日，字段缺失不填零。行业为东方财富行业板块，个股覆盖沪深北 A 股。只对正涨跌幅及负涨跌幅各取最多三条，并列按证券代码。某方向无数据时可返回空数组。",
         "parameters": [
           {
             "schema": {
@@ -4646,7 +4643,7 @@
           "market"
         ],
         "summary": "行业主力净流入与净流出前三",
-        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。择用东方财富可核实的行情，字段缺失不填零。按东方财富行业板块统计，覆盖范围由来源的行业板块和资金模型决定。主力净额为超大单及大单的净额合计，单位人民币元。正额降序、负额升序，各取最多三条，零不入榜。",
+        "description": "匿名可用。开盘后使用当日，盘前与休市使用最近交易日。行情须可核实交易日，字段缺失不填零。按东方财富行业板块统计，覆盖范围由来源的行业板块和资金模型决定。主力净额为超大单及大单的净额合计，单位人民币元。正额降序、负额升序，各取最多三条，零不入榜。",
         "responses": {
           "200": {
             "description": "行业资金流排行榜",

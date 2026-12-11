@@ -12,29 +12,58 @@ const paths = {
   flow: '/v1/market/industry-fund-flow',
 };
 
-function stock(code: string, market: number, change: unknown, amount = 20000) {
-  return {
-    f12: code,
-    f13: market,
-    f14: code,
-    f2: typeof change === 'number' ? 10 * (1 + change / 100) : 10,
-    f18: 10,
-    f3: change,
-    f6: amount,
-    f124: seconds,
-  };
+function quoteLine(
+  symbol: string,
+  change: number | string,
+  volume = 20_000,
+  price?: string,
+  time = '20261211150000',
+) {
+  const fields = Array<string>(33).fill('');
+  fields[1] = symbol;
+  fields[2] = symbol.slice(2);
+  fields[3] = price ?? (typeof change === 'number' ? (10 * (1 + change / 100)).toFixed(4) : '10');
+  fields[4] = '10';
+  fields[6] = String(volume);
+  fields[30] = time;
+  fields[32] = String(change);
+  return `v_${symbol}="${fields.join('~')}";`;
 }
+
+const stockQuotes = {
+  bj830002: quoteLine('bj830002', 88),
+  bj920001: quoteLine('bj920001', 7.5),
+  bj920002: quoteLine('bj920002', -4),
+  bj920003: quoteLine('bj920003', 20, 20_000, '12', '20261210150000'),
+  sh600001: quoteLine('sh600001', 1.25),
+  sh600002: quoteLine('sh600002', '-', 0),
+  sh600003: quoteLine('sh600003', 0, 0),
+  sh688001: quoteLine('sh688001', 0),
+  sh688002: quoteLine('sh688002', 0, 20_000, '10.0001'),
+  sh900001: quoteLine('sh900001', 88),
+  sz000001: quoteLine('sz000001', -2),
+  sz001001: quoteLine('sz001001', 88),
+  sz302001: quoteLine('sz302001', 0),
+};
+
+const quotes: Record<string, string> = stockQuotes;
 
 function industry(code: string, change: unknown, net: number) {
   return {
-    f12: code,
-    f14: code,
-    f3: change,
-    f62: net,
-    f66: net * 0.75,
-    f72: net * 0.25,
-    f124: seconds,
+    BOARD_INNER_CODE: code.slice(2),
+    BOARD_TYPE: '2',
+    INDEX_CODE: code,
+    BOARD_NAME: code,
+    CHANGE_RATE: change,
+    MAIN_NETINFLOW: net,
+    EXTRA_LARGE: net * 0.75,
+    LARGE: net * 0.25,
+    QUOTE_STAMP: seconds,
   };
+}
+
+function report(rows: object[], count = rows.length, pages = 1) {
+  return JSON.stringify({ success: true, code: 0, result: { pages, count, data: rows } });
 }
 
 function scenario(override: (url: URL) => Promise<string | void> = async () => undefined) {
@@ -43,30 +72,29 @@ function scenario(override: (url: URL) => Promise<string | void> = async () => u
     const parsed = new URL(url);
     const result = await override(parsed);
     if (result !== undefined) return result;
-    const filter = parsed.searchParams.get('fs')!;
-    let rows;
-    if (filter.startsWith('m:1')) {
-      rows = [
-        stock('600001', 1, 1.25),
-        stock('688001', 1, 0),
-        stock('600002', 1, '-', 0),
-        stock('600003', 1, 0, 0),
-        stock('900001', 1, 88),
-        { ...stock('688002', 1, 0), f2: 300.01, f18: 300 },
-      ];
-    } else if (filter.includes('t:81')) {
-      rows = [stock('920001', 0, 7.5), stock('920002', 0, -4), stock('830002', 0, 88)];
-    } else if (filter.startsWith('m:0')) {
-      rows = [stock('000001', 0, -2), stock('302001', 0, 0), stock('001001', 0, 88)];
-    } else {
-      rows = [
-        industry('BK0001', -0.2, 198_000_000),
-        industry('BK0002', 2.25, -300_000_000),
-        industry('BK0003', 0, 0),
-        industry('BK0004', null, 4_000_000),
-      ];
+    if (parsed.pathname.endsWith('getHQNodeStockCount'))
+      return JSON.stringify(Object.keys(stockQuotes).length);
+    if (parsed.pathname.endsWith('getHQNodeData')) {
+      return JSON.stringify(
+        Object.keys(stockQuotes)
+          .sort()
+          .map((symbol) => ({ symbol })),
+      );
     }
-    return JSON.stringify({ rc: 0, data: { total: rows.length, diff: rows } });
+    if (parsed.hostname === 'qt.gtimg.cn') {
+      return parsed.pathname
+        .slice(3)
+        .split(',')
+        .map((symbol) => quotes[symbol])
+        .join('\n');
+    }
+    const rows = [
+      industry('BK0001', -0.2, 198_000_000),
+      industry('BK0002', 2.25, -300_000_000),
+      industry('BK0003', 0, 0),
+      industry('BK0004', null, 4_000_000),
+    ];
+    return report(rows);
   });
   const app = createApp({
     clock: { now: () => time },
@@ -77,7 +105,7 @@ function scenario(override: (url: URL) => Promise<string | void> = async () => u
 }
 
 describe('首页行情 HTTP 接口', () => {
-  it('覆盖沪深北，排除停牌、缺涨跌和非 A 股，并发请求复用行情', async () => {
+  it('覆盖沪深北，排除停牌、缺涨跌、过期报价和非 A 股，并发请求复用行情', async () => {
     const { app, fetchText } = scenario();
     const [all, sh, bj, stockLeaders] = await Promise.all([
       app.request(paths.breadth),
@@ -92,8 +120,8 @@ describe('首页行情 HTTP 接口', () => {
       down: 2,
       flat: 2,
       total: 7,
-      excluded: 5,
-      source: 'eastmoney',
+      excluded: 3,
+      source: 'tencent',
       tradeDate: '2026-12-11',
       quoteTime: quote,
       time: '2026-12-11T07:20:00.000Z',
@@ -108,15 +136,16 @@ describe('首页行情 HTTP 接口', () => {
       ],
       losers: [{ code: '920002' }, { code: '000001' }],
     });
-    expect(fetchText).toHaveBeenCalledTimes(3);
+    expect(fetchText).toHaveBeenCalledTimes(5);
   });
 
   it('逐模块处理字段缺失，资金按净额方向和元单位独立排行', async () => {
-    const { app } = scenario();
+    const { app, fetchText } = scenario();
     const leaders = await app.request(paths.leaders);
     expect(await leaders.json()).toMatchObject({
       type: 'industry',
       excluded: 1,
+      source: 'eastmoney',
       gainers: [{ code: 'BK0002', changePercent: 2.25 }],
       losers: [{ code: 'BK0001', changePercent: -0.2 }],
     });
@@ -129,13 +158,14 @@ describe('首页行情 HTTP 接口', () => {
       ],
       outflows: [{ code: 'BK0002', netInflowYuan: -300_000_000 }],
     });
+    expect(fetchText).toHaveBeenCalledTimes(1);
   });
 
   it('拒绝不完整的全市场，同时保留其他市场和模块，失败退避后重试', async () => {
     let unavailable = true;
     const { app, setTime } = scenario(async (url) => {
-      if (unavailable && url.searchParams.get('fs')?.includes('t:81')) {
-        return JSON.stringify({ rc: 0, data: { total: 2, diff: [stock('920001', 0, 7.5)] } });
+      if (unavailable && url.pathname.startsWith('/q=bj')) {
+        return stockQuotes.bj920001;
       }
     });
     expect((await app.request(paths.breadth)).status).toBe(502);
@@ -143,44 +173,71 @@ describe('首页行情 HTTP 接口', () => {
     expect((await app.request(paths.flow)).status).toBe(200);
     unavailable = false;
     expect((await app.request(paths.breadth)).status).toBe(502);
-    setTime('2026-12-11T07:20:11Z');
+    setTime('2026-12-11T07:22:01Z');
     expect((await app.request(paths.breadth)).status).toBe(200);
+  });
+
+  it('保留有效行业涨跌，有冲突或缺分档的资金返回缺数', async () => {
+    const { app, fetchText } = scenario(async (url) => {
+      if (!url.searchParams.has('extraCols')) return;
+      return report([
+        industry('BK0001', 1, 10_000),
+        { ...industry('BK0001', 1, 20_000), BOARD_INNER_CODE: '0011' },
+        { ...industry('BK0002', 1, 1_000), EXTRA_LARGE: undefined },
+        { ...industry('BK0003', 1, 1_000), BOARD_NAME: null },
+      ]);
+    });
+    const [leaders, flow] = await Promise.all([
+      app.request(paths.leaders),
+      app.request(paths.flow),
+    ]);
+    expect(leaders.status).toBe(200);
+    expect(await leaders.json()).toMatchObject({
+      gainers: [{ code: 'BK0001' }, { code: 'BK0002' }],
+      excluded: 2,
+    });
+    expect(flow.status).toBe(502);
+    expect(await flow.json()).toMatchObject({ error: { code: 'upstream_unavailable' } });
+    expect(fetchText).toHaveBeenCalledTimes(1);
   });
 
   it('累计所有页，校验资金组成并保留只有交易日的行情', async () => {
     const { app } = scenario(async (url) => {
-      if (!url.searchParams.get('fields')?.includes('f62')) return;
-      const day = { f124: 0, f297: 20261211 };
-      const diff =
-        url.searchParams.get('pn') === '1'
-          ? {
-              0: { ...industry('BK0001', 1, 10_000), ...day },
-              1: { ...industry('BK0002', 1, 99), ...day, f72: '-' },
-            }
-          : [{ ...industry('BK0003', -1, -20_000), ...day }];
-      return JSON.stringify({ rc: 0, data: { total: 3, diff } });
+      if (!url.searchParams.has('extraCols')) return;
+      const day = { QUOTE_STAMP: 0, TRADE_DATE: 20261211 };
+      const board = { ...industry('BK0001', 1, 10_000), ...day };
+      return url.searchParams.get('p') === '1'
+        ? report([board, { ...industry('BK0002', 1, 99), ...day, LARGE: '-' }], 4, 2)
+        : report(
+            [
+              { ...board, BOARD_INNER_CODE: '0010' },
+              { ...industry('BK0003', -1, -20_000), ...day },
+            ],
+            4,
+            2,
+          );
     });
     const response = await app.request(paths.flow);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       quoteTime: null,
-      excluded: 1,
+      excluded: 2,
       inflows: [{ code: 'BK0001', netInflowYuan: 10000 }],
       outflows: [{ code: 'BK0003', netInflowYuan: -20000 }],
     });
   });
 
-  it('超时只影响当前模块，并限制两次来源尝试的总等待', async () => {
+  it('行业报表超时时个股仍可用，并限制行业等待时间', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     try {
       const { app, fetchText } = scenario(async (url) => {
-        if (url.searchParams.get('fields')?.includes('f62')) return new Promise(() => {});
+        if (url.searchParams.has('extraCols')) return new Promise(() => {});
       });
       const request = app.request(paths.flow);
-      expect((await app.request(paths.leaders)).status).toBe(200);
-      await vi.advanceTimersByTimeAsync(14_001);
+      expect((await app.request(paths.leaders + '?type=stock')).status).toBe(200);
+      await vi.advanceTimersByTimeAsync(7_001);
       expect((await request).status).toBe(502);
-      expect(fetchText).toHaveBeenCalledTimes(3);
+      expect(fetchText).toHaveBeenCalledTimes(6);
     } finally {
       vi.useRealTimers();
     }
@@ -230,16 +287,19 @@ describe('首页行情 HTTP 接口', () => {
     expect((await app.request(paths.breadth + '?date=2026-12-11')).status).toBe(400);
   });
 
-  it('行情主机失败时尝试东财延迟主机，并与现有市场路由共享限流', async () => {
-    const { app } = scenario(async (url) => {
-      if (url.hostname === 'push2.eastmoney.com') {
+  it('东财明确限流时不访问另一节点，并与现有市场路由共享限流', async () => {
+    const { app, fetchText } = scenario(async (url) => {
+      if (url.hostname === 'datacenter.eastmoney.com') {
         throw new UpstreamError('http_status', 'limited', 429);
       }
     });
     expect((await app.request(paths.breadth + '?scope=cn')).status).toBe(400);
     expect((await app.request(paths.leaders + '?type=sector')).status).toBe(400);
-    expect((await app.request(paths.flow)).status).toBe(200);
-    for (let i = 0; i < 57; i++) {
+    expect((await app.request(paths.flow)).status).toBe(502);
+    expect(fetchText).toHaveBeenCalledTimes(1);
+    expect((await app.request(paths.flow)).status).toBe(502);
+    expect(fetchText).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 56; i++) {
       expect((await app.request('/v1/market/status')).status).toBe(200);
     }
     const limited = await app.request(paths.breadth);

@@ -12,9 +12,15 @@ const REFERER = 'https://gu.qq.com/';
 
 /** 响应里每只证券一行：v_<代码>="字段1~字段2~…"; */
 const LINE = /^v_([A-Za-z0-9]+)="([^"]*)";?$/;
-const FIELD_PRICE = 3;
-const FIELD_PREV_CLOSE = 4;
-const FIELD_TIME = 30;
+export const TENCENT_QUOTE_FIELD = {
+  name: 1,
+  code: 2,
+  price: 3,
+  prevClose: 4,
+  volume: 6,
+  time: 30,
+  changePercent: 32,
+} as const;
 
 /**
  * 批量抓取报价。返回的 Map 对每个请求的代码都有一项：解析出可用报价时是 Quote，
@@ -25,6 +31,19 @@ export async function fetchTencentQuotes(
   upstream: UpstreamFetcher,
   symbols: readonly string[],
 ): Promise<Map<string, Quote | null>> {
+  const rows = await fetchTencentQuoteFields(upstream, symbols);
+  const quotes = new Map<string, Quote | null>();
+  for (const symbol of symbols) {
+    const fields = rows.get(symbol);
+    quotes.set(symbol, fields ? toQuote(fields) : null);
+  }
+  return quotes;
+}
+
+export async function fetchTencentQuoteFields(
+  upstream: UpstreamFetcher,
+  symbols: readonly string[],
+) {
   const text = await upstream.fetchText({
     url: QUOTE_URL + symbols.join(','),
     referer: REFERER,
@@ -41,22 +60,22 @@ export async function fetchTencentQuotes(
   if (!recognized) {
     throw new UpstreamError('bad_response', 'tencent quote response has no recognizable lines');
   }
-  const quotes = new Map<string, Quote | null>();
-  for (const symbol of symbols) {
-    const fields = rows.get(symbol);
-    quotes.set(symbol, fields ? toQuote(fields) : null);
-  }
-  return quotes;
+  return rows;
 }
 
 function toQuote(fields: string[]): Quote | null {
-  const time = parseTime(fields[FIELD_TIME]);
+  const time = parseTencentQuoteTime(fields[TENCENT_QUOTE_FIELD.time]);
   if (!time) return null;
-  return buildQuote(fields[FIELD_PRICE], fields[FIELD_PREV_CLOSE], time.date, time.at);
+  return buildQuote(
+    fields[TENCENT_QUOTE_FIELD.price],
+    fields[TENCENT_QUOTE_FIELD.prevClose],
+    time.date,
+    time.at,
+  );
 }
 
 /** A 股是 `20261106161401`，港股是 `2026/11/06 18:30:50`，都是 UTC+8 本地时间。 */
-function parseTime(text: string | undefined): { date: string; at: Date } | null {
+export function parseTencentQuoteTime(text: string | undefined): { date: string; at: Date } | null {
   const match =
     /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(text ?? '') ??
     /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(text ?? '');
@@ -104,7 +123,7 @@ export async function fetchTencentIntraday(
   if (!entry) throw new UpstreamError('bad_response', 'tencent minute response missing symbol');
   const quote = quotes.get(symbol) ?? null;
   if (!quote) throw new UpstreamError('bad_response', 'tencent minute has no trusted quote');
-  const embeddedPre = entry.qt?.[symbol]?.[FIELD_PREV_CLOSE];
+  const embeddedPre = entry.qt?.[symbol]?.[TENCENT_QUOTE_FIELD.prevClose];
   const pre = quote.prevClose;
   if (parseDecimal(embeddedPre) === null || parseDecimal(embeddedPre) !== parseDecimal(pre))
     throw new UpstreamError('bad_response', 'tencent minute and quote previous close disagree');

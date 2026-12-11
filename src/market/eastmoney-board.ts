@@ -1,288 +1,184 @@
 import { z } from 'zod';
 import { shanghaiDate, type Clock } from '../clock';
+import type { BoardSnapshot, FlowItem, IndustryItem } from './board-data';
 import { UpstreamError, withDeadline, type UpstreamFetcher } from './upstream';
 
-export const EXCHANGES = ['sh', 'sz', 'bj'] as const;
-export type Exchange = (typeof EXCHANGES)[number];
-export type BoardFeed = Exchange | 'industry' | 'flow';
+const REPORT_URL = 'https://datacenter.eastmoney.com/securities/api/data/get';
+const REFERER = 'https://emdata.eastmoney.com/zjlx/index.html';
+const PAGE_SIZE = 500;
+const MAX_PAGES = 4;
+const FIELDS = [
+  'f3|06|INDEX_CODE|CHANGE_RATE',
+  'MAIN_NETINFLOW|06|INDEX_CODE|MAIN_NETINFLOW',
+  'f66|06|INDEX_CODE|EXTRA_LARGE',
+  'f72|06|INDEX_CODE|LARGE',
+  'f124|06|INDEX_CODE|QUOTE_STAMP',
+  'f297|06|INDEX_CODE|TRADE_DATE',
+];
 
-const HOSTS = ['push2.eastmoney.com', 'push2delay.eastmoney.com'];
-// 东方财富网页公开请求使用的客户端标识。
-const WEB_CLIENT = 'b2884a393a59ad64002292a3e90d46a5';
-const PAGE_SIZE = 100;
-const MAX_ROWS = 8000;
-const PAGE_CONCURRENCY = 3;
-const SOURCE_DEADLINE_MS = 7000;
-const INDUSTRY_FILTER = 'm:90 t:2';
-const STOCK_FIELDS = 'f2,f3,f6,f12,f13,f14,f18,f124,f297';
-const QUERIES = {
-  sh: { filter: 'm:1 t:2,m:1 t:23', fields: STOCK_FIELDS },
-  sz: { filter: 'm:0 t:6,m:0 t:80', fields: STOCK_FIELDS },
-  bj: { filter: 'm:0 t:81 s:2048', fields: STOCK_FIELDS },
-  industry: { filter: INDUSTRY_FILTER, fields: 'f3,f12,f14,f124,f297' },
-  flow: { filter: INDUSTRY_FILTER, fields: 'f12,f14,f62,f66,f72,f124,f297' },
-} satisfies Record<BoardFeed, { filter: string; fields: string }>;
-
-const Row = z.record(z.string(), z.unknown());
+const Row = z.object({
+  BOARD_INNER_CODE: z.string().regex(/^\d+$/),
+  BOARD_TYPE: z.literal('2'),
+  INDEX_CODE: z.string().regex(/^BK\d{4,}$/),
+  BOARD_NAME: z.unknown().optional(),
+  CHANGE_RATE: z.unknown().optional(),
+  MAIN_NETINFLOW: z.unknown().optional(),
+  EXTRA_LARGE: z.unknown().optional(),
+  LARGE: z.unknown().optional(),
+  QUOTE_STAMP: z.unknown().optional(),
+  TRADE_DATE: z.unknown().optional(),
+});
 const Page = z.object({
-  rc: z.literal(0),
-  data: z.object({
-    total: z.number().int().positive().max(MAX_ROWS),
-    diff: z.union([z.array(Row), z.record(z.string().regex(/^\d+$/), Row)]),
+  success: z.literal(true),
+  code: z.literal(0),
+  result: z.object({
+    pages: z.number().int().positive().max(MAX_PAGES),
+    count: z
+      .number()
+      .int()
+      .positive()
+      .max(PAGE_SIZE * MAX_PAGES),
+    data: z.array(Row).min(1).max(PAGE_SIZE),
   }),
 });
 type Row = z.infer<typeof Row>;
 
-interface BoardItem {
-  code: string;
-  name: string;
-}
-
-export interface StockItem extends BoardItem {
-  exchange: Exchange;
-  changePercent: number;
-}
-export interface StockQuote extends StockItem {
-  direction: number;
-}
-export interface IndustryItem extends BoardItem {
-  changePercent: number;
-}
-export interface FlowItem extends BoardItem {
-  netInflowYuan: number;
-}
-
-type Items = { [K in Exchange]: StockQuote } & { industry: IndustryItem; flow: FlowItem };
-export interface BoardSnapshot<T> {
-  rows: T[];
-  excluded: number;
-  quoteTime: number | null;
-}
-
-type Parsed<T> = { item: T; quoteTime: number | null };
-type Parser<T> = (row: Row, date: string, now: number) => Parsed<T> | null;
+type IndustryBoards = {
+  industry: BoardSnapshot<IndustryItem>;
+  flow: BoardSnapshot<FlowItem>;
+};
 
 function bad(message: string): never {
   throw new UpstreamError('bad_response', message);
 }
 
-async function readPage(upstream: UpstreamFetcher, host: string, feed: BoardFeed, page: number) {
-  const { filter, fields } = QUERIES[feed];
-  const url = new URL(`https://${host}/api/qt/clist/get`);
-  // 固定按证券代码翻页，避免盘中按涨跌幅排序导致跨页重复或漏项。
-  url.search = new URLSearchParams({
-    pn: String(page),
-    pz: String(PAGE_SIZE),
-    po: '0',
-    np: '1',
-    ut: WEB_CLIENT,
-    fltt: '2',
-    invt: '2',
-    fid: 'f12',
-    fs: filter,
-    fields,
-  }).toString();
-  const body = await upstream.fetchText({
-    url: url.href,
-    referer: feed === 'flow' ? 'https://data.eastmoney.com/' : 'https://quote.eastmoney.com/',
+async function readPage(upstream: UpstreamFetcher, page: number) {
+  const params = new URLSearchParams({
+    type: 'RPT_FUNDFLOW_BOARDCODE',
+    sty: 'ALL',
+    source: 'SECURITIES',
+    client: 'WAP',
+    filter: '(BOARD_TYPE="2")',
+    p: String(page),
+    ps: String(PAGE_SIZE),
+    st: 'BOARD_INNER_CODE',
+    sr: '1',
+    extraCols: FIELDS.join(','),
   });
+  const body = await upstream.fetchText({ url: `${REPORT_URL}?${params}`, referer: REFERER });
   let value: unknown;
   try {
     value = JSON.parse(body);
   } catch {
-    bad('eastmoney board returned invalid JSON');
+    bad('eastmoney industry report returned invalid JSON');
   }
   const result = Page.safeParse(value);
-  if (!result.success) bad('eastmoney board invalid page');
-  return { total: result.data.data.total, rows: Object.values(result.data.data.diff) };
+  if (!result.success) bad('eastmoney industry report invalid page');
+  return result.data.result;
 }
 
-async function readList(upstream: UpstreamFetcher, host: string, feed: BoardFeed): Promise<Row[]> {
-  const first = await readPage(upstream, host, feed, 1);
-  const pageSize = first.rows.length;
-  if (pageSize === 0 || pageSize > Math.min(PAGE_SIZE, first.total)) {
-    bad('eastmoney board invalid page size');
+async function readList(upstream: UpstreamFetcher) {
+  const first = await readPage(upstream, 1);
+  const rows = first.data;
+  const pageSize = rows.length;
+  if (first.pages !== Math.ceil(first.count / pageSize))
+    bad('eastmoney industry report incomplete');
+  for (let page = 2; page <= first.pages; page++) {
+    const next = await readPage(upstream, page);
+    if (
+      next.pages !== first.pages ||
+      next.count !== first.count ||
+      next.data.length !== Math.min(pageSize, first.count - rows.length)
+    )
+      bad('eastmoney industry report incomplete');
+    rows.push(...next.data);
   }
-  // 上游可以把每页上限调小。只在末页接受不足一页。
-  const pages = Math.ceil(first.total / pageSize);
-  if (pages > Math.ceil(MAX_ROWS / PAGE_SIZE) * 2) bad('eastmoney board too many pages');
-
-  const rows = first.rows;
-  const seen = new Set<string>();
-  function checkCodes(pageRows: Row[]) {
-    for (const row of pageRows) {
-      if (typeof row.f12 !== 'string' || !row.f12 || seen.has(row.f12)) {
-        bad('eastmoney board invalid or duplicate code');
-      }
-      seen.add(row.f12);
-    }
-  }
-  checkCodes(rows);
-
-  for (let page = 2; page <= pages; page += PAGE_CONCURRENCY) {
-    // 等待本批结束后再重试另一主机，避免并行翻页放大上游故障。
-    const batch = await Promise.allSettled(
-      Array.from({ length: Math.min(PAGE_CONCURRENCY, pages - page + 1) }, (_, index) =>
-        readPage(upstream, host, feed, page + index),
-      ),
-    );
-    for (const result of batch) {
-      if (result.status === 'rejected') throw result.reason;
-      const next = result.value;
-      if (
-        next.total !== first.total ||
-        next.rows.length !== Math.min(pageSize, first.total - rows.length)
-      ) {
-        bad('eastmoney board incomplete paged list');
-      }
-      checkCodes(next.rows);
-      rows.push(...next.rows);
-    }
+  if (
+    rows.length !== first.count ||
+    new Set(rows.map((row) => row.BOARD_INNER_CODE)).size !== first.count
+  ) {
+    bad('eastmoney industry report incomplete or repeated rows');
   }
   return rows;
 }
 
 function numeric(value: unknown): number | null {
-  if (typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim())) {
-    value = Number(value);
-  }
+  if (typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim())) value = Number(value);
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function nameOf(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const name = value.trim();
-  return name && name !== '-' && name !== '--' ? name : null;
-}
-
 function rowTime(row: Row, date: string, now: number): number | null | undefined {
-  const stamp = numeric(row.f124);
-  let quoteTime: number | null = null;
-  if (stamp !== null && stamp !== 0) {
-    const ms = stamp * 1000;
-    if (
-      !Number.isSafeInteger(stamp) ||
-      ms <= 0 ||
-      ms > now ||
-      shanghaiDate(new Date(ms)) !== date
-    ) {
-      return undefined;
-    }
-    quoteTime = ms;
+  const stamp = numeric(row.QUOTE_STAMP);
+  const ms = stamp ? stamp * 1000 : null;
+  if (
+    ms !== null &&
+    (!Number.isSafeInteger(stamp) || ms <= 0 || ms > now || shanghaiDate(new Date(ms)) !== date)
+  ) {
+    return undefined;
   }
-
-  const field = row.f297;
-  if (field !== undefined && field !== null && field !== '-' && field !== 0 && field !== '0') {
-    const day = String(field);
-    if (/^(?:\d{8}|\d{4}-\d{2}-\d{2})$/.test(day)) {
-      if (day !== date && day !== date.replaceAll('-', '')) return undefined;
-      return quoteTime;
-    }
+  const day = String(row.TRADE_DATE);
+  if (/^(?:\d{8}|\d{4}-\d{2}-\d{2})$/.test(day)) {
+    return day === date || day === date.replaceAll('-', '') ? ms : undefined;
   }
-  return quoteTime ?? undefined;
+  return ms ?? undefined;
 }
 
-// 按交易所代码段排除存托凭证、B 股与其他非 A 股证券。
-const STOCK_CODES: Record<Exchange, RegExp> = {
-  sh: /^(?:60[0135]|688)\d{3}$/,
-  sz: /^(?:000\d{3}|001[2-9]\d{2}|00[2-4]\d{3}|30[0-8]\d{3}|309[0-7]\d{2})$/,
-  bj: /^920\d{3}$/,
-};
+type DatedRows<T> = Map<string, { item: T; time: number | null } | null>;
 
-function stockParser(exchange: Exchange): Parser<StockQuote> {
-  return (row, date, now) => {
-    const code = String(row.f12);
-    if (!STOCK_CODES[exchange].test(code) || numeric(row.f13) !== (exchange === 'sh' ? 1 : 0)) {
-      return null;
-    }
-    const name = nameOf(row.f14);
-    const quoteTime = rowTime(row, date, now);
-    const changePercent = numeric(row.f3);
-    const price = numeric(row.f2) ?? 0;
-    const previousClose = numeric(row.f18) ?? 0;
-    // 停牌或尚无成交的证券有时仍带昨收和 0%。
-    if (
-      name === null ||
-      quoteTime === undefined ||
-      changePercent === null ||
-      price <= 0 ||
-      previousClose <= 0 ||
-      (numeric(row.f6) ?? 0) <= 0
-    )
-      return null;
-    const direction = Math.sign(price - previousClose);
-    if (changePercent !== 0 && Math.sign(changePercent) !== direction) return null;
-    return { item: { code, name, exchange, changePercent, direction }, quoteTime };
-  };
+function add<T extends { code: string }>(rows: DatedRows<T>, item: T, time: number | null) {
+  const previous = rows.get(item.code);
+  // 同一行情代码可能对应多条目录记录。冲突只影响该代码的当前指标。
+  if (previous === undefined) rows.set(item.code, { item, time });
+  else if (previous !== null) {
+    rows.set(
+      item.code,
+      JSON.stringify(previous.item) === JSON.stringify(item)
+        ? { item, time: Math.max(previous.time ?? 0, time ?? 0) || null }
+        : null,
+    );
+  }
 }
 
-function industryParser<T extends IndustryItem | FlowItem>(
-  metric: (row: Row, item: BoardItem) => T | null,
-): Parser<T> {
-  return (row, date, now) => {
-    const code = String(row.f12);
-    const name = nameOf(row.f14);
-    const quoteTime = rowTime(row, date, now);
-    if (!/^BK\d{4,}$/.test(code) || name === null || quoteTime === undefined) return null;
-    const item = metric(row, { code, name });
-    return item === null ? null : { item, quoteTime };
-  };
+function snapshot<T>(items: DatedRows<T>, total: number): BoardSnapshot<T> {
+  const rows: T[] = [];
+  let quoteTime = 0;
+  for (const value of items.values()) {
+    if (value === null) continue;
+    rows.push(value.item);
+    quoteTime = Math.max(quoteTime, value.time ?? 0);
+  }
+  return { rows, quoteTime: quoteTime || null, excluded: total - rows.length };
 }
 
-const PARSERS: { [K in BoardFeed]: Parser<Items[K]> } = {
-  sh: stockParser('sh'),
-  sz: stockParser('sz'),
-  bj: stockParser('bj'),
-  industry: industryParser((row, item) => {
-    const changePercent = numeric(row.f3);
-    return changePercent === null ? null : { ...item, changePercent };
-  }),
-  flow: industryParser((row, item) => {
-    const netInflowYuan = numeric(row.f62);
-    const extraLarge = numeric(row.f66);
-    const large = numeric(row.f72);
-    // 用来源的两档净额校验主力净额，给逐列小数舍入留出分币误差。
-    if (
-      netInflowYuan === null ||
-      extraLarge === null ||
-      large === null ||
-      Math.abs(netInflowYuan - (extraLarge + large)) > 0.02
-    )
-      return null;
-    return { ...item, netInflowYuan };
-  }),
-};
-
-export async function fetchEastmoneyBoard<K extends BoardFeed>(
+export async function fetchEastmoneyIndustryBoards(
   upstream: UpstreamFetcher,
-  feed: K,
   tradeDate: string,
   clock: Clock,
-): Promise<BoardSnapshot<Items[K]>> {
-  let failure: UpstreamError | undefined;
-  for (const host of HOSTS) {
-    try {
-      const rawRows = await readList(withDeadline(upstream, SOURCE_DEADLINE_MS), host, feed);
-      const now = clock.now().getTime();
-      const rows: Items[K][] = [];
-      let quoteTime: number | null = null;
-      for (const raw of rawRows) {
-        const parsed = PARSERS[feed](raw, tradeDate, now);
-        if (!parsed) continue;
-        rows.push(parsed.item);
-        if (parsed.quoteTime !== null && (quoteTime === null || parsed.quoteTime > quoteTime)) {
-          quoteTime = parsed.quoteTime;
-        }
-      }
-      if (rows.length === 0)
-        bad('eastmoney board has no usable rows for the expected trading date');
-      upstream.recordSuccess?.('eastmoney');
-      return { rows, excluded: rawRows.length - rows.length, quoteTime };
-    } catch (error) {
-      if (!(error instanceof UpstreamError)) throw error;
-      failure = error;
-      console.warn('[bafang-core] eastmoney board', feed, host, error.kind, error.status ?? '');
-    }
+): Promise<IndustryBoards> {
+  const raw = await readList(withDeadline(upstream, 7_000));
+  const now = clock.now().getTime();
+  const priceRows: DatedRows<IndustryItem> = new Map();
+  const flowRows: DatedRows<FlowItem> = new Map();
+  for (const row of raw) {
+    const code = row.INDEX_CODE;
+    const name = typeof row.BOARD_NAME === 'string' ? row.BOARD_NAME.trim() : '';
+    const time = rowTime(row, tradeDate, now);
+    if (!name || name === '-' || name === '--' || time === undefined) continue;
+    const changePercent = numeric(row.CHANGE_RATE);
+    const netInflowYuan = numeric(row.MAIN_NETINFLOW);
+    const extraLarge = numeric(row.EXTRA_LARGE);
+    const large = numeric(row.LARGE);
+    if (changePercent !== null) add(priceRows, { code, name, changePercent }, time);
+    if (
+      netInflowYuan !== null &&
+      extraLarge !== null &&
+      large !== null &&
+      Math.abs(netInflowYuan - (extraLarge + large)) <= 0.02
+    )
+      add(flowRows, { code, name, netInflowYuan }, time);
   }
-  throw failure ?? new UpstreamError('network', 'eastmoney board unavailable');
+  const industry = snapshot(priceRows, raw.length);
+  const flow = snapshot(flowRows, raw.length);
+  if (industry.rows.length > 0 || flow.rows.length > 0) upstream.recordSuccess?.('eastmoney');
+  return { industry, flow };
 }
