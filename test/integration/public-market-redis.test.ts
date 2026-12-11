@@ -25,6 +25,7 @@ const boardPaths = [
 ];
 const redisUrl = process.env.MARKET_TEST_REDIS_URL;
 const exec = promisify(execFile);
+const redisPoll = { timeout: 5_000 };
 
 const hkLine = quotes.split('\n').find((line) => line.startsWith('v_hkHSI='))!;
 
@@ -137,8 +138,8 @@ describe.skipIf(!redisUrl)('public market with a real dedicated Redis', () => {
     other = createRedisSnapshotStore(redisUrl!);
     await vi.waitFor(async () => {
       await Promise.all([writer.read(['index:HSI.HK']), other.read(['index:HSI.HK'])]);
-    });
-  });
+    }, redisPoll);
+  }, 10_000);
   afterAll(() => {
     writer?.close();
     other?.close();
@@ -309,7 +310,7 @@ describe.skipIf(!redisUrl)('public market with a real dedicated Redis', () => {
       await writer.publish('seed', [['breadth:sz', snapshot]]);
       await writer.release('seed');
       await proxied.initialConnection;
-      expect(await proxied.read(['breadth:sz'])).toEqual([snapshot]);
+      expect(await proxied.read(['breadth:sz'])).toMatchObject([{ snapshot }]);
       const held = proxy.holdReplies();
       const claim = expect(proxied.claim(3, 'lost-reply')).rejects.toBeInstanceOf(TimeoutReadError);
       await held; // Redis responded to the claim. The proxy is holding its reply.
@@ -320,7 +321,7 @@ describe.skipIf(!redisUrl)('public market with a real dedicated Redis', () => {
 
       // Accelerate only this test's lease expiry, without pausing Redis or touching other keys.
       expect(await client.pExpire('bafang:public-market:v1:collector', 1)).toBe(1);
-      await vi.waitFor(async () => expect(await other.claim(4, 'contender')).toBe(true));
+      await vi.waitFor(async () => expect(await other.claim(4, 'contender')).toBe(true), redisPoll);
       await proxied.publish('lost-reply', [['breadth:bj', snapshot]]);
       await proxied.release('lost-reply');
       expect(await other.read(['breadth:bj'])).toEqual([null]);
@@ -333,16 +334,19 @@ describe.skipIf(!redisUrl)('public market with a real dedicated Redis', () => {
       proxy.cut();
       proxy.resumeReplies();
       expect(await interrupted).toBeInstanceOf(Error);
-      await vi.waitFor(async () => expect(await proxied.read(['breadth:sz'])).toEqual([snapshot]));
+      await vi.waitFor(
+        async () => expect(await proxied.read(['breadth:sz'])).toMatchObject([{ snapshot }]),
+        redisPoll,
+      );
       expect(await proxied.claim(5, 'reconnected')).toBe(true);
       await proxied.publish('reconnected', [['breadth:bj', snapshot]]);
       await proxied.release('reconnected');
-      expect(await other.read(['breadth:bj'])).toEqual([snapshot]);
+      expect(await other.read(['breadth:bj'])).toMatchObject([{ snapshot }]);
     } finally {
       proxied.close();
       await proxy.close();
     }
-  });
+  }, 20_000);
 
   it('starts collection in the first minute once Redis finishes a delayed handshake', async () => {
     const proxy = await redisDelayProxy(redisUrl!);
@@ -369,13 +373,170 @@ describe.skipIf(!redisUrl)('public market with a real dedicated Redis', () => {
         const response = await app.request('/v1/market/indices');
         const { items } = (await response.json()) as MarketIndicesResponse;
         expect(items[3]).toMatchObject({ available: true, tradeDate: '2026-11-10' });
-      });
+      }, redisPoll);
       expect(refresh).toHaveBeenCalledTimes(1);
     } finally {
       await stop();
       store.close();
       await proxy.close();
     }
+  }, 15_000);
+
+  it('rejects a misplaced index and replaces a corrupt future snapshot with the closing quote', async () => {
+    const now = new Date('2026-11-11T08:23:00Z');
+    const redisKey = 'bafang:public-market:v1:index:HSI.HK';
+    const recorded = (tradeDate: string, quoteTime: string, market: string) =>
+      JSON.stringify({
+        tradeDate,
+        quoteTime,
+        collectedAt: quoteTime,
+        payload: {
+          code: 'HSI.HK',
+          market,
+          marketStatus: 'closed',
+          name: '恒生指数',
+          available: true,
+          point: '20000.00',
+          prevClose: '20001.00',
+          change: '-1.00',
+          changePercent: -0.01,
+          source: 'tencent',
+          fallback: false,
+          tradeDate,
+          quoteTime,
+        },
+      });
+    const fetchText = vi.fn(async ({ url }: { url: string }) => {
+      if (url.includes('hkHSI')) return hkQuote('20261111160900');
+      throw new UpstreamError('bad_response', 'fixture omitted');
+    });
+    const app = createApp({
+      publicMarketStore: writer,
+      clock: { now: () => now },
+      upstream: { fetchText },
+    });
+    async function hk() {
+      const response = await app.request('/v1/market/indices');
+      const { items } = (await response.json()) as MarketIndicesResponse;
+      return items[3];
+    }
+    await client.set(redisKey, recorded('2026-11-11', '2026-11-11T08:10:00Z', 'cn'));
+    expect(await hk()).toMatchObject({ market: 'hk', available: false });
+    await client.set(redisKey, recorded('2099-11-11', '2099-11-11T08:10:00Z', 'hk'));
+    expect(await hk()).toMatchObject({ available: false });
+    expect(fetchText).not.toHaveBeenCalled();
+
+    await app.refreshPublicMarket!();
+    expect(await hk()).toMatchObject({
+      available: true,
+      tradeDate: '2026-11-11',
+      quoteTime: '2026-11-11T08:09:00.000Z',
+    });
+  });
+
+  it('uses the current index snapshot as a time floor for both sources', async () => {
+    let now = new Date('2026-11-12T02:01:00Z');
+    let primaryTime = '100100';
+    let otherTime = '100100';
+    let backupTime = '1002';
+    const backupCalls: string[] = [];
+    const recordSuccess = vi.fn();
+    const app = createApp({
+      publicMarketStore: writer,
+      clock: { now: () => now },
+      upstream: {
+        recordSuccess,
+        async fetchText({ url }) {
+          const path = new URL(url).pathname;
+          if (path.startsWith('/q=sh000001,')) {
+            const day = now.toISOString().slice(0, 10).replaceAll('-', '');
+            return quotes
+              .split('\n')
+              .map((line) => {
+                const time = line.startsWith('v_sh000001=') ? primaryTime : otherTime;
+                return line.replace(
+                  /~(?:20261106\d{6}|2026\/11\/06 \d{2}:\d{2}:\d{2})~/,
+                  `~${day}${time}~`,
+                );
+              })
+              .join('\n');
+          }
+          if (path.startsWith('/v6/')) {
+            backupCalls.push(path);
+            if (path === '/v6/realhead/zs_1A0001/last.js') {
+              return 'fixture({"items":{"6":"3000","10":"3001"}})';
+            }
+            if (path === '/v6/time/zs_1A0001/last.js') {
+              return `fixture({"zs_1A0001":{"pre":"3000","date":"20261112","data":"${backupTime},3001"}})`;
+            }
+          }
+          throw new UpstreamError('bad_response', 'fixture omitted');
+        },
+      },
+    });
+    async function refreshAndRead() {
+      await app.refreshPublicMarket!();
+      const response = await app.request('/v1/market/indices');
+      const { items } = (await response.json()) as MarketIndicesResponse;
+      return items;
+    }
+
+    expect((await refreshAndRead())[0]).toMatchObject({
+      quoteTime: '2026-11-12T02:01:00.000Z',
+      source: 'tencent',
+    });
+    expect(backupCalls).toEqual([]);
+
+    now = new Date('2026-11-12T02:02:00Z');
+    primaryTime = '100000';
+    otherTime = '100200';
+    const updated = await refreshAndRead();
+    expect(updated[0]).toMatchObject({ quoteTime: '2026-11-12T02:02:00.000Z', source: 'ths' });
+    expect(backupCalls.splice(0)).toEqual([
+      '/v6/realhead/zs_1A0001/last.js',
+      '/v6/time/zs_1A0001/last.js',
+    ]);
+
+    now = new Date('2026-11-12T02:03:00Z');
+    backupTime = '1001';
+    otherTime = '100300';
+    recordSuccess.mockClear();
+    const partial = await refreshAndRead();
+    expect(partial[0]).toEqual(updated[0]);
+    expect(recordSuccess).not.toHaveBeenCalledWith('ths');
+    expect(partial.slice(1).map(({ quoteTime }) => quoteTime)).toEqual(
+      Array(3).fill('2026-11-12T02:03:00.000Z'),
+    );
+    expect(backupCalls.splice(0)).toEqual([
+      '/v6/realhead/zs_1A0001/last.js',
+      '/v6/time/zs_1A0001/last.js',
+    ]);
+
+    now = new Date('2026-11-12T02:04:00Z');
+    primaryTime = '100200';
+    expect((await refreshAndRead())[0]).toMatchObject({
+      quoteTime: '2026-11-12T02:02:00.000Z',
+      source: 'tencent',
+    });
+    expect(backupCalls).toEqual([]);
+
+    now = new Date('2026-11-13T02:00:00Z');
+    const invalidQuoteTime = '2026-11-13T01:59:00.000Z';
+    const tradeDate = '2026-11-13';
+    await client.set(
+      'bafang:public-market:v1:index:399001.SZ',
+      JSON.stringify({
+        tradeDate,
+        quoteTime: invalidQuoteTime,
+        collectedAt: invalidQuoteTime,
+        payload: { ...partial[1], tradeDate, quoteTime: invalidQuoteTime, available: false },
+      }),
+    );
+    primaryTime = otherTime = '093100';
+    expect((await refreshAndRead()).slice(0, 2)).toMatchObject(
+      Array(2).fill({ quoteTime: '2026-11-13T01:31:00.000Z', source: 'tencent' }),
+    );
+    expect(backupCalls).toEqual([]);
   });
 
   it('probes the configured URL with the core image entry command and fails on a stalled handshake', async () => {
@@ -383,16 +544,27 @@ describe.skipIf(!redisUrl)('public market with a real dedicated Redis', () => {
     const probe = (url: string) =>
       exec(process.execPath, ['--import', 'tsx', 'src/market/redis-probe.ts'], {
         env: { ...process.env, MARKET_REDIS_URL: url },
-        timeout: 4_000,
+        // Allow for tsx startup under parallel CI. The probe enforces its own Redis deadline.
+        timeout: 20_000,
+        killSignal: 'SIGKILL',
       });
     try {
-      await probe(redisUrl!);
-      const held = proxy.holdReplies();
-      const failed = expect(probe(proxy.url)).rejects.toMatchObject({ code: 1, stderr: '' });
-      await held;
-      await failed;
+      let handshakeReceived = false;
+      void proxy.holdReplies().then(() => {
+        handshakeReceived = true;
+      });
+      await Promise.all([
+        probe(redisUrl!),
+        expect(probe(proxy.url)).rejects.toMatchObject({
+          code: 1,
+          killed: false,
+          signal: null,
+          stderr: '',
+        }),
+      ]);
+      await vi.waitFor(() => expect(handshakeReceived).toBe(true), redisPoll);
     } finally {
       await proxy.close();
     }
-  });
+  }, 30_000);
 });

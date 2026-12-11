@@ -389,7 +389,7 @@ $L down -v   # 用完删除容器和数据卷
    - 先用新镜像单独执行一次性迁移服务（`run --rm migrate`），以它的退出码为准。**迁移失败时旧 core 容器没有动过、继续服务**：记录 `migrate-failed`，workflow 失败，不回滚。之所以单独先跑：直接 `up core` 时 Compose 会先删掉旧 core、建好新容器，再执行 migrate，迁移失败时旧版本已经停了；
    - 迁移成功后以新标签执行 `up -d --no-build -t 40 core`（Compose 会再跑一次 migrate，已执行过的迁移不会重跑）。替换时旧 core 最多有 40 秒排空在途请求（见"停止与排空"）；
    - 在新 core 容器内轮询 `/v1/health`，并用镜像内的 Redis 客户端按该容器的 `MARKET_REDIS_URL` 握手、认证、选择数据库并执行 `PING`。Redis 探针自身最多运行 2.5 秒，两个检查共用从 `up` 返回后起算的墙钟预算，默认 180 秒。两项通过后启用本次 `compose.prod.market.yaml`，把 `BAFANG_CORE_IMAGE`、`BAFANG_CORE_TAG` 写回 `.env.production`，之后手动执行 `dc` 也会使用新版本。
-   - 新 core 创建、启动或检查失败时，打印 core 与迁移日志，停止 core（带 `-t 40`），用部署前的 Compose 文件和 `bafang-core:rollback` 重建容器。回滚的复检只调用 `/v1/health`，默认上限 120 秒，兼容没有 Redis 探针的旧镜像。回滚通过后将镜像写回 `.env.production` 并以非零退出。成功部署和成功回滚都会核对持久配置与运行容器的镜像 ID。
+   - 新 core 创建、启动或检查失败时，打印 core 与迁移日志，停止 core（带 `-t 40`），用部署前的 Compose 文件和 `bafang-core:rollback` 重建容器。回滚复检默认上限 120 秒，始终检查 `/v1/health`。旧部署有行情覆盖文件且旧 core 镜像包含 `src/market/redis-probe.ts` 时，还要在旧容器内运行该探针，验证 core 能连接 Redis。首次启用行情前的版本，以及明确缺少探针的过渡版本，只需通过 HTTP 检查。探针或探针文件检查命令持续失败时，记录 `rollback-failed`。回滚通过后将镜像写回 `.env.production` 并以非零退出。成功部署和成功回滚都会核对持久配置与运行容器的镜像 ID。
 4. 每次结果追加到部署目录的 `deploy-history.log`（`deployed` / `redis-failed` / `migrate-failed` / `failed` / `rolled-back` / `rollback-failed`，回滚行记"原标签@镜像 ID"）。
 
 标签 `rollback` 保留给回滚目标，不能用作部署标签。VPS 上需要 Docker Compose v2.17 及以上（`up --wait-timeout`）和 `timeout` 命令（coreutils 或 busybox，常见发行版自带）。

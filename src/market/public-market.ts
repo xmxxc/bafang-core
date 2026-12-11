@@ -21,6 +21,7 @@ import {
   indexCollectionSession,
   statusOf,
   toItem,
+  type IndexCode,
   type IndexMarket,
   type IndexServiceDeps,
 } from './indices';
@@ -101,12 +102,18 @@ function parsePayload<T extends MarketPayload>(
   }
   if ('scope' in payload) {
     return key === `breadth:${payload.scope}` &&
+      payload.quoteTime !== null &&
       payload.total > 0 &&
       payload.total === payload.up + payload.down + payload.flat
       ? payload
       : null;
   }
-  if ('type' in payload) return key === `leaders:${payload.type}` ? payload : null;
+  if ('type' in payload) {
+    return key === `leaders:${payload.type}` &&
+      (payload.type === 'industry' || payload.quoteTime !== null)
+      ? payload
+      : null;
+  }
   return key === 'industry-fund-flow' ? payload : null;
 }
 
@@ -125,9 +132,9 @@ export function createPublicMarketReader(
     key: (typeof STOCK_KEYS)[number] | (typeof INDUSTRY_KEYS)[number],
     schema: z.ZodType<T>,
   ): Promise<T> {
-    const [snapshot] = await store.read([key]).catch(() => []);
+    const [record] = await store.read([key]).catch(() => []);
     const now = deps.clock.now();
-    const payload = parsePayload(key, snapshot ?? null, schema, now);
+    const payload = parsePayload(key, record?.snapshot ?? null, schema, now);
     if (!payload) {
       throw new UpstreamError('bad_response', 'market snapshot unavailable');
     }
@@ -142,7 +149,7 @@ export function createPublicMarketReader(
       return INDICES.map((index, i) => {
         const payload = parsePayload(
           INDEX_KEYS[i]!,
-          snapshots[i] ?? null,
+          snapshots[i]?.snapshot ?? null,
           AvailableIndexSchema,
           readAt,
         );
@@ -164,7 +171,7 @@ export function createPublicMarketCollector(
   store: SnapshotStore,
 ) {
   const board = createMarketBoardCollector(boardUpstream, deps.clock);
-  const attempted = new Map<IndexMarket, string>();
+  const lastOffHoursPhase = new Map<IndexMarket, string>();
 
   return async function refresh() {
     const now = deps.clock.now();
@@ -174,23 +181,37 @@ export function createPublicMarketCollector(
       markets.map((market) => [market, indexCollectionSession(market, now, deps)]),
     );
     const snapshots = await store.read(ALL_KEYS);
-    const cached = new Map(ALL_KEYS.map((key, i) => [key, snapshots[i] ?? null]));
-    const attempts = new Map<IndexMarket, string>();
-    function due(key: SnapshotKey, market: IndexMarket) {
+    const readAt = deps.clock.now();
+    const cached = new Map(
+      ALL_KEYS.map((key, i) => {
+        const record = snapshots[i];
+        const snapshot = record?.snapshot ?? null;
+        return [
+          key,
+          snapshot && validPayload(key, snapshot, readAt)
+            ? { snapshot }
+            : { snapshot: null, invalidVersion: record?.version },
+        ];
+      }),
+    );
+    const offHoursAttempts = new Map<IndexMarket, string>();
+    function selectForRefresh(key: SnapshotKey, market: IndexMarket) {
       const session = sessions.get(market);
       if (!session) return false;
       if (session.live) return true;
       const closed = nowMs >= session.closeAt;
-      const snapshot = cached.get(key);
-      if (snapshot?.tradeDate === session.tradeDate && validPayload(key, snapshot, now)) {
+      const snapshot = cached.get(key)?.snapshot;
+      if (snapshot?.tradeDate === session.tradeDate) {
         const times = snapshot.exchangeTimes ?? (snapshot.quoteTime ? [snapshot.quoteTime] : []);
+        const aggregate = key === 'breadth:all' || key === 'leaders:stock';
         // Older snapshots record only completion. For HK, the auction timestamp can
         // precede the close, so it cannot prove when a legacy collection started.
         const finalQuoteAt =
           market === 'hk' && !snapshot.startedAt ? session.closeAt : session.finalQuoteAt;
         if (
           !closed ||
-          (Date.parse(snapshot.startedAt ?? snapshot.collectedAt) >= session.closeAt &&
+          ((!aggregate || snapshot.exchangeTimes) &&
+            Date.parse(snapshot.startedAt ?? snapshot.collectedAt) >= session.closeAt &&
             times.every((time) => Date.parse(time) >= finalQuoteAt))
         ) {
           return false;
@@ -198,18 +219,24 @@ export function createPublicMarketCollector(
       }
       const phase = `${session.tradeDate}:${closed ? 'close' : 'lunch'}`;
       const nearClose = closed && nowMs < session.closeAt + CLOSE_RETRY_MINUTES * MINUTE_MS;
-      if (!nearClose && attempted.get(market) === phase && minute % OFF_HOURS_RETRY_MINUTES !== 0) {
+      if (
+        !nearClose &&
+        lastOffHoursPhase.get(market) === phase &&
+        minute % OFF_HOURS_RETRY_MINUTES !== 0
+      ) {
         return false;
       }
-      attempts.set(market, phase);
+      offHoursAttempts.set(market, phase);
       return true;
     }
 
     const cnDate = sessions.get('cn')?.tradeDate;
-    const selectedIndices = INDICES.filter((index, i) => due(INDEX_KEYS[i]!, index.market));
+    const selectedIndices = INDICES.filter((index, i) =>
+      selectForRefresh(INDEX_KEYS[i]!, index.market),
+    );
     const jobs: { name: string; collect(): Promise<SnapshotEntry[]> }[] = [];
-    const stockKeys = STOCK_KEYS.filter((key) => due(key, 'cn'));
-    const industryKeys: SnapshotKey[] = INDUSTRY_KEYS.filter((key) => due(key, 'cn'));
+    const stockKeys = STOCK_KEYS.filter((key) => selectForRefresh(key, 'cn'));
+    const industryKeys: SnapshotKey[] = INDUSTRY_KEYS.filter((key) => selectForRefresh(key, 'cn'));
     if (cnDate && stockKeys.length > 0) {
       jobs.push({ name: 'stocks', collect: () => board.stocks(cnDate, stockKeys) });
     }
@@ -221,16 +248,23 @@ export function createPublicMarketCollector(
       });
     }
     if (selectedIndices.length > 0) {
+      const quoteTimeFloors = new Map<IndexCode, number>();
+      for (const { code, market } of selectedIndices) {
+        const snapshot = cached.get(`index:${code}`)?.snapshot;
+        if (snapshot?.quoteTime && snapshot.tradeDate === sessions.get(market)?.tradeDate) {
+          quoteTimeFloors.set(code, Date.parse(snapshot.quoteTime));
+        }
+      }
       jobs.push({
         name: 'indices',
-        collect: () => collectMarketIndices(selectedIndices, sessions, now, deps),
+        collect: () => collectMarketIndices(selectedIndices, sessions, now, deps, quoteTimeFloors),
       });
     }
     if (jobs.length === 0) return;
 
     const token = randomUUID();
     if (!(await store.claim(minute, token))) return;
-    for (const [market, phase] of attempts) attempted.set(market, phase);
+    for (const [market, phase] of offHoursAttempts) lastOffHoursPhase.set(market, phase);
     try {
       await Promise.all(
         jobs.map(async ({ name, collect }) => {
@@ -240,7 +274,9 @@ export function createPublicMarketCollector(
             const valid: SnapshotEntry[] = [];
             for (const [key, snapshot] of entries) {
               const entry = { ...snapshot, startedAt: now.toISOString() };
-              if (validPayload(key, entry, completedAt)) valid.push([key, entry]);
+              if (validPayload(key, entry, completedAt)) {
+                valid.push([key, entry, cached.get(key)?.invalidVersion]);
+              }
             }
             await store.publish(token, valid);
           } catch {

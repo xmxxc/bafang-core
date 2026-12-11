@@ -14,10 +14,16 @@ export const SnapshotSchema = z.object({
   payload: z.unknown(),
 });
 export type Snapshot = z.infer<typeof SnapshotSchema>;
-export type SnapshotEntry = readonly [SnapshotKey, Snapshot];
+export type SnapshotEntry = readonly [SnapshotKey, Snapshot, invalidVersion?: string];
+
+export interface SnapshotRecord {
+  snapshot: Snapshot | null;
+  /** Opaque version for replacing exactly the invalid value the collector read. */
+  version?: string;
+}
 
 export interface SnapshotReader {
-  read(keys: readonly SnapshotKey[]): Promise<(Snapshot | null)[]>;
+  read(keys: readonly SnapshotKey[]): Promise<(SnapshotRecord | null)[]>;
 }
 
 export interface SnapshotStore extends SnapshotReader {

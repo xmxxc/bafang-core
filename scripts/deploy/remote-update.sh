@@ -24,6 +24,7 @@
 #      截止时间从 up 返回后起算，旧 core 排空的时间不占用检查预算
 #   6. 通过：启用行情覆盖文件，并把新镜像名、标签写回 .env.production
 #      core 创建/启动失败或健康检查不过：打印日志，停止 core（同样 40 秒宽限），用 <镜像名>:rollback 重建容器并复检（默认 120 秒），
+#      旧部署已启用行情且旧镜像包含探针时，复检也要求 core 到 Redis 可用，
 #      通过后把 .env.production 写成 <镜像名>:rollback，然后以非零退出
 #   成功部署和成功回滚后都核对：.env.production 展开出的镜像 ID 必须等于运行中 core 的镜像 ID
 # 自动回滚只换镜像、不恢复数据库：新版本的迁移已经执行，旧版本与新结构不兼容时按部署文档手动恢复备份。
@@ -53,6 +54,7 @@ fail() {
 compose_files=
 base_files=
 rollback_files=
+rollback_redis=none
 has_migrate=
 MARKET_INCOMING=.compose.prod.market.incoming.yaml
 MARKET_ACTIVE=compose.prod.market.yaml
@@ -74,6 +76,7 @@ resolve_entry() {
   rollback_files=$base_files
   if [ -f "$MARKET_ACTIVE" ]; then
     rollback_files="$rollback_files -f $MARKET_ACTIVE"
+    rollback_redis=redis-if-present
   fi
   # shellcheck disable=SC2086 # Compose 文件参数由本脚本固定
   docker compose $rollback_files --env-file .env.production config --quiet || return 1
@@ -118,7 +121,7 @@ switch_to() {
   BAFANG_CORE_IMAGE=$1 BAFANG_CORE_TAG=$2 dc up -d --no-build -t "$CORE_STOP_TIMEOUT" core
 }
 
-# wait_healthy <秒数> [redis]：从调用时起算墙钟截止时间。单次请求（含 docker compose exec 开销，由 timeout 限住）
+# wait_healthy <秒数> <none|redis|redis-if-present>：从调用时起算墙钟截止时间。单次请求（含 docker compose exec 开销，由 timeout 限住）
 # 和间隔都不超过剩余时间，总耗时不超过上限（另加进程收尾的少许误差）。
 probe_core() {
   left=$((deadline - $(now)))
@@ -126,14 +129,29 @@ probe_core() {
   # timeout 只能执行外部命令，所以这里展开已固定的 compose_files。
   # shellcheck disable=SC2086
   timeout "$(min 10 "$left")" docker compose $compose_files --env-file .env.production \
-    exec -T core "$@" </dev/null >/dev/null 2>&1
+    exec -T core "$@" </dev/null 2>/dev/null
+}
+
+check_core_redis() {
+  case "$1" in
+    none) return 0 ;;
+    redis-if-present)
+      # 只有容器内的命令成功并确认文件缺失时，才允许跳过旧镜像的探针。
+      probe_file=$(probe_core sh -c 'if [ -f src/market/redis-probe.ts ]; then echo present; else echo missing; fi') || return 1
+      case "$probe_file" in
+        missing) return 0 ;;
+        present) ;;
+        *) return 1 ;;
+      esac ;;
+  esac
+  probe_core node --import tsx src/market/redis-probe.ts >/dev/null
 }
 
 wait_healthy() {
   deadline=$(($(now) + $1))
   while :; do
-    if probe_core wget -q -T 5 -O /dev/null "http://127.0.0.1:3000/v1/health" &&
-      { [ "${2:-}" != redis ] || probe_core node --import tsx src/market/redis-probe.ts; }; then
+    if probe_core wget -q -T 5 -O /dev/null "http://127.0.0.1:3000/v1/health" >/dev/null &&
+      check_core_redis "$2"; then
       return 0
     fi
     left=$((deadline - $(now)))
@@ -279,7 +297,7 @@ main() {
 
   compose_files=$rollback_files
   log "回滚到 $rollback_ref（$prev_id，只换镜像，不恢复数据库），复检上限 ${rollback_timeout}s"
-  if switch_to "$image" rollback && wait_healthy "$rollback_timeout"; then
+  if switch_to "$image" rollback && wait_healthy "$rollback_timeout" "$rollback_redis"; then
     record "$prev_ref@$prev_id" rolled-back
     # 回滚成功后始终把 .env.production 写成实际运行的回滚身份：原来写的标签可能已被
     # 同名新镜像覆盖（包括前几次失败部署留下的情况），之后手动执行 Compose 会起坏镜像。

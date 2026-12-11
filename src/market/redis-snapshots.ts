@@ -37,7 +37,8 @@ const PUBLISH = `
   for i = 2, #KEYS do
     local raw = redis.call('GET', KEYS[i])
     local valid, previous = pcall(cjson.decode, raw or '')
-    if not valid or canReplace(previous, cjson.decode(ARGV[i])) then
+    -- ARGV contains the token, all new snapshots, then all rejected versions.
+    if not valid or raw == ARGV[i + #KEYS - 1] or canReplace(previous, cjson.decode(ARGV[i])) then
       redis.call('SET', KEYS[i], ARGV[i])
     end
   end
@@ -76,9 +77,9 @@ export function createRedisSnapshotStore(url: string): SnapshotStore & {
       return results.map((raw) => {
         if (raw === null) return null;
         try {
-          return SnapshotSchema.safeParse(JSON.parse(raw)).data ?? null;
+          return { snapshot: SnapshotSchema.safeParse(JSON.parse(raw)).data ?? null, version: raw };
         } catch {
-          return null;
+          return { snapshot: null, version: raw };
         }
       });
     },
@@ -96,7 +97,11 @@ export function createRedisSnapshotStore(url: string): SnapshotStore & {
       if (entries.length === 0) return;
       await client.eval(PUBLISH, {
         keys: [LEASE, ...entries.map(([key]) => PREFIX + key)],
-        arguments: [token, ...entries.map(([, snapshot]) => JSON.stringify(snapshot))],
+        arguments: [
+          token,
+          ...entries.map(([, snapshot]) => JSON.stringify(snapshot)),
+          ...entries.map(([, , invalidVersion]) => invalidVersion ?? ''),
+        ],
       });
     },
     async release(token) {

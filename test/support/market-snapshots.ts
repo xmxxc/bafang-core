@@ -5,7 +5,11 @@ export function memoryMarketSnapshots(): SnapshotStore {
   let current: string | undefined;
   let lastMinute: number | undefined;
   return {
-    read: async (keys) => keys.map((key) => snapshots.get(key) ?? null),
+    read: async (keys) =>
+      keys.map((key) => {
+        const snapshot = snapshots.get(key);
+        return snapshot ? { snapshot } : null;
+      }),
     async claim(minute, token) {
       if (current || lastMinute === minute) return false;
       current = token;

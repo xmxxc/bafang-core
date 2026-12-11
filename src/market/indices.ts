@@ -147,6 +147,7 @@ async function resolveQuotes(
   now: Date,
   deps: IndexServiceDeps,
   accept = (index: IndexDefinition, quote: Quote | null) => trusted(index, quote, now, deps),
+  preferred: (index: IndexDefinition, quote: Quote) => boolean = () => true,
 ): Promise<ResolvedQuote[]> {
   let primary = new Map<string, Quote | null>();
   try {
@@ -162,9 +163,13 @@ async function resolveQuotes(
   const resolved = await Promise.all(
     indices.map(async (index): Promise<ResolvedQuote> => {
       const fromPrimary = accept(index, primary.get(index.tencent) ?? null);
+      if (!fromPrimary || !preferred(index, fromPrimary)) {
+        const fromBackup = accept(index, await fetchBackup(index, deps));
+        if (fromBackup && (!fromPrimary || preferred(index, fromBackup))) {
+          return { quote: fromBackup, source: 'ths', fallback: true };
+        }
+      }
       if (fromPrimary) return { quote: fromPrimary, source: 'tencent', fallback: false };
-      const fromBackup = accept(index, await fetchBackup(index, deps));
-      if (fromBackup) return { quote: fromBackup, source: 'ths', fallback: true };
       return { quote: null, source: null, fallback: true };
     }),
   );
@@ -255,6 +260,7 @@ export async function collectMarketIndices(
   sessions: ReadonlyMap<IndexMarket, ReturnType<typeof indexCollectionSession>>,
   now: Date,
   deps: IndexServiceDeps,
+  quoteTimeFloors: ReadonlyMap<IndexCode, number>,
 ): Promise<SnapshotEntry[]> {
   if (indices.length === 0) return [];
   const resolved = await resolveQuotes(
@@ -265,9 +271,12 @@ export async function collectMarketIndices(
       const session = sessions.get(index.market);
       if (!quote || !session || quote.tradeDate !== session.tradeDate) return null;
       const time = quote.time.getTime();
-      if (time > deps.clock.now().getTime()) return null;
-      if (now.getTime() >= session.closeAt && time < session.finalQuoteAt) return null;
-      return quote;
+      if (time < (quoteTimeFloors.get(index.code) ?? -Infinity)) return null;
+      return time <= deps.clock.now().getTime() ? quote : null;
+    },
+    (index, quote) => {
+      const session = sessions.get(index.market)!;
+      return now.getTime() < session.closeAt || quote.time.getTime() >= session.finalQuoteAt;
     },
   );
   return resolved.flatMap((result, i) => {

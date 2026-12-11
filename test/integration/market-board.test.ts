@@ -70,7 +70,7 @@ function report(rows: object[], count = rows.length, pages = 1) {
 async function seedBreadth(
   store: ReturnType<typeof memoryMarketSnapshots>,
   tradeDate: string,
-  quoteTime: string,
+  quoteTime: string | null,
   invalid: object = {},
 ) {
   const metadata = { tradeDate, quoteTime };
@@ -80,10 +80,10 @@ async function seedBreadth(
       'breadth:sh',
       {
         ...metadata,
-        collectedAt: quoteTime,
+        collectedAt: quoteTime ?? now,
         payload: {
           ...metadata,
-          time: quoteTime,
+          time: quoteTime ?? now,
           source: 'tencent',
           scope: 'sh',
           up: 1,
@@ -172,6 +172,36 @@ describe('首页行情 HTTP 接口', () => {
     const response = await app.request(paths.breadth + '?scope=sh');
     expect(response.status).toBe(502);
     expect(await response.json()).toMatchObject({ error: { code: 'upstream_unavailable' } });
+    expect(fetchText).not.toHaveBeenCalled();
+  });
+
+  it('拒绝只有交易日的腾讯家数以及放错 key 的领涨榜', async () => {
+    const store = memoryMarketSnapshots();
+    await seedBreadth(store, '2026-12-11', null);
+    await store.claim(2, 'fixture');
+    const metadata = { tradeDate: '2026-12-11', quoteTime: quote };
+    await store.publish('fixture', [
+      [
+        'leaders:stock',
+        {
+          ...metadata,
+          collectedAt: now,
+          payload: {
+            ...metadata,
+            source: 'eastmoney',
+            type: 'industry',
+            time: now,
+            excluded: 0,
+            gainers: [],
+            losers: [],
+          },
+        },
+      ],
+    ]);
+    await store.release('fixture');
+    const { app, fetchText } = scenario(undefined, store);
+    expect((await app.request(paths.breadth + '?scope=sh')).status).toBe(502);
+    expect((await app.request(paths.leaders + '?type=stock')).status).toBe(502);
     expect(fetchText).not.toHaveBeenCalled();
   });
 
