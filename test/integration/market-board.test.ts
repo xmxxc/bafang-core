@@ -105,6 +105,58 @@ function scenario(override: (url: URL) => Promise<string | void> = async () => u
 }
 
 describe('首页行情 HTTP 接口', () => {
+  it('逐行剔除缺代码行业并按整数分核验两分钱边界', async () => {
+    const { app } = scenario(async (url) => {
+      if (!url.searchParams.has('extraCols')) return;
+      const base = {
+        ...industry('BK0001', 1, 150000000.03),
+        EXTRA_LARGE: 100000000,
+        LARGE: 50000000.01,
+      };
+      return report([
+        base,
+        { ...base, BOARD_INNER_CODE: '02', INDEX_CODE: null },
+        { ...base, BOARD_INNER_CODE: '03', INDEX_CODE: 'BK0003', MAIN_NETINFLOW: 150000000.04 },
+      ]);
+    });
+    expect(await (await app.request(paths.flow)).json()).toMatchObject({
+      excluded: 2,
+      inflows: [{ code: 'BK0001', netInflowYuan: 150000000.03 }],
+    });
+    expect(await (await app.request(paths.leaders)).json()).toMatchObject({ excluded: 1 });
+  });
+
+  it('周末查询剔除跨日伪时间和幅度矛盾的股票', async () => {
+    const { app, setTime } = scenario(async (url) => {
+      if (!url.pathname.startsWith('/q=bj')) return;
+      return [
+        quoteLine('bj920001', 88, 100, '10.01'),
+        quoteLine('bj920002', 1, 100, '10.1', '20261211240000'),
+        quoteLine('bj920003', 2),
+      ].join('\n');
+    });
+    setTime('2026-12-12T04:00:00Z');
+    expect(await (await app.request(paths.breadth + '?scope=bj')).json()).toMatchObject({
+      excluded: 2,
+      total: 1,
+      up: 1,
+      quoteTime: quote,
+    });
+  });
+
+  it('午休边界解除新浪名册的失败退避', async () => {
+    let attempts = 0;
+    const { app, setTime } = scenario(async (url) => {
+      if (url.pathname.endsWith('getHQNodeStockCount') && ++attempts === 1)
+        throw new UpstreamError('bad_response', 'unavailable');
+    });
+    setTime('2026-12-11T03:29:59Z');
+    await app.request(paths.breadth);
+    setTime('2026-12-11T03:30:00Z');
+    await app.request(paths.breadth);
+    expect(attempts).toBe(2);
+  });
+
   it('覆盖沪深北，排除停牌、缺涨跌、过期报价和非 A 股，并发请求复用行情', async () => {
     const { app, fetchText } = scenario();
     const [all, sh, bj, stockLeaders] = await Promise.all([

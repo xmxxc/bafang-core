@@ -55,32 +55,41 @@ function sessionOf(now: Date, calendar: TradingCalendar): Session {
   throw new UpstreamError('bad_response', 'market board trading day unavailable');
 }
 
-function cached<T>(load: (date: string) => Promise<T>, clock: Clock) {
-  let entry: { session: Session; expiresAt: number; promise: Promise<T> } | undefined;
+function cached<T>(
+  load: (date: string, session: Session) => Promise<T>,
+  clock: Clock,
+  retainForTradeDate = false,
+) {
+  let entry:
+    { session: Session; expiresAt: number; wholeDay: boolean; promise: Promise<T> } | undefined;
   return (session: Session) => {
     const now = clock.now().getTime();
     if (
       entry &&
       entry.expiresAt > now &&
       entry.session.tradeDate === session.tradeDate &&
-      entry.session.until === session.until
+      (entry.wholeDay || entry.session.until === session.until)
     )
       return entry.promise;
 
     const current = {
       session,
       expiresAt: session.until,
-      promise: load(session.tradeDate),
+      wholeDay: false,
+      promise: load(session.tradeDate, session),
     };
     entry = current;
     // 同一时段的并发请求共用正在抓取的快照。
     void current.promise.then(
       () => {
-        current.expiresAt = Math.min(session.until, clock.now().getTime() + session.ttl);
+        current.wholeDay = retainForTradeDate;
+        current.expiresAt = retainForTradeDate
+          ? Infinity
+          : Math.min(session.until, clock.now().getTime() + session.ttl);
       },
       (error: unknown) => {
         if (error instanceof UpstreamError) {
-          current.expiresAt = clock.now().getTime() + FAILURE_TTL_MS;
+          current.expiresAt = Math.min(session.until, clock.now().getTime() + FAILURE_TTL_MS);
         } else if (entry === current) {
           entry = undefined;
         }
@@ -114,10 +123,10 @@ function priceLeaders<T extends { code: string; changePercent: number }>(rows: T
 }
 
 export function createMarketBoardService({ upstream, clock, calendar }: Dependencies) {
-  const roster = cached(() => fetchSinaStockRoster(upstream), clock);
+  const roster = cached(() => fetchSinaStockRoster(upstream), clock, true);
   const stock = (exchange: Exchange) =>
-    cached(async (date) => {
-      const symbols = await roster({ tradeDate: date, until: Infinity, ttl: Infinity });
+    cached(async (date, session) => {
+      const symbols = await roster(session);
       return fetchTencentStockBoard(upstream, exchange, symbols[exchange], date, clock);
     }, clock);
   const stocks = {

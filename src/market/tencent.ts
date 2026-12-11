@@ -82,7 +82,13 @@ export function parseTencentQuoteTime(text: string | undefined): { date: string;
   if (!match) return null;
   const [, year, month, day, hour, minute, second] = match as unknown as string[];
   const at = shanghaiTime(year!, month!, day!, hour, minute, second);
-  if (Number.isNaN(at.getTime())) return null;
+  if (
+    Number.isNaN(at.getTime()) ||
+    Number(hour) > 23 ||
+    new Date(at.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10) !==
+      `${year}-${month}-${day}`
+  )
+    return null;
   return { date: `${year}-${month}-${day}`, at };
 }
 

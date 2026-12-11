@@ -6,6 +6,7 @@ const ExchangeSchema = z.enum(EXCHANGES);
 const ScopeSchema = z.enum(['all', ...EXCHANGES]);
 const LeaderTypeSchema = z.enum(['industry', 'stock']);
 const count = z.number().int().nonnegative();
+const stockSource = z.literal('tencent').openapi({ description: '腾讯财经，股票名册来自新浪财经' });
 const metadata = {
   tradeDate: z.string().date().openapi({ description: '北京时间下的行情交易日' }),
   quoteTime: z.string().datetime().nullable().openapi({
@@ -13,13 +14,16 @@ const metadata = {
       '纳入计算的行情中可核实的最新上游时刻；只知道交易日时为 null，跨页数据可能存在时间差',
   }),
   time: z.string().datetime().openapi({ description: 'Core 响应时间' }),
-  excluded: count.openapi({ description: '上游列表中不符合范围、无有效指标或日期不符的条数' }),
+  excluded: count.openapi({
+    description:
+      '股票为本范围 A 股名册中缺有效报价的家数，行业为原始报表中缺有效指标、重复或冲突而未纳入的行数',
+  }),
 };
 
 const MarketBreadthSchema = z
   .object({
     ...metadata,
-    source: z.literal('tencent').openapi({ description: '腾讯行情，股票名册来自新浪财经' }),
+    source: stockSource,
     scope: ScopeSchema,
     up: count,
     down: count,
@@ -52,7 +56,7 @@ const MarketLeadersSchema = z
     z
       .object({
         ...metadata,
-        source: z.literal('tencent'),
+        source: stockSource,
         type: z.literal('stock'),
         gainers: z.array(StockLeaderSchema).max(3),
         losers: z.array(StockLeaderSchema).max(3),

@@ -863,14 +863,14 @@
           "excluded": {
             "type": "integer",
             "minimum": 0,
-            "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+            "description": "股票为本范围 A 股名册中缺有效报价的家数，行业为原始报表中缺有效指标、重复或冲突而未纳入的行数"
           },
           "source": {
             "type": "string",
             "enum": [
               "tencent"
             ],
-            "description": "腾讯行情，股票名册来自新浪财经"
+            "description": "腾讯财经，股票名册来自新浪财经"
           },
           "scope": {
             "type": "string",
@@ -953,7 +953,7 @@
           "excluded": {
             "type": "integer",
             "minimum": 0,
-            "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+            "description": "股票为本范围 A 股名册中缺有效报价的家数，行业为原始报表中缺有效指标、重复或冲突而未纳入的行数"
           },
           "source": {
             "type": "string",
@@ -1038,13 +1038,14 @@
           "excluded": {
             "type": "integer",
             "minimum": 0,
-            "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+            "description": "股票为本范围 A 股名册中缺有效报价的家数，行业为原始报表中缺有效指标、重复或冲突而未纳入的行数"
           },
           "source": {
             "type": "string",
             "enum": [
               "tencent"
-            ]
+            ],
+            "description": "腾讯财经，股票名册来自新浪财经"
           },
           "type": {
             "type": "string",
@@ -1132,7 +1133,7 @@
           "excluded": {
             "type": "integer",
             "minimum": 0,
-            "description": "上游列表中不符合范围、无有效指标或日期不符的条数"
+            "description": "股票为本范围 A 股名册中缺有效报价的家数，行业为原始报表中缺有效指标、重复或冲突而未纳入的行数"
           },
           "source": {
             "type": "string",

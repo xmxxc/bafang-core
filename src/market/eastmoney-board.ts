@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseFixed } from '../fixed-point';
 import { shanghaiDate, type Clock } from '../clock';
 import type { BoardSnapshot, FlowItem, IndustryItem } from './board-data';
 import { UpstreamError, withDeadline, type UpstreamFetcher } from './upstream';
@@ -19,7 +20,7 @@ const FIELDS = [
 const Row = z.object({
   BOARD_INNER_CODE: z.string().regex(/^\d+$/),
   BOARD_TYPE: z.literal('2'),
-  INDEX_CODE: z.string().regex(/^BK\d{4,}$/),
+  INDEX_CODE: z.unknown().optional(),
   BOARD_NAME: z.unknown().optional(),
   CHANGE_RATE: z.unknown().optional(),
   MAIN_NETINFLOW: z.unknown().optional(),
@@ -107,6 +108,11 @@ function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function yuanCents(value: unknown) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  return parseFixed(String(value), 2, { round: true })?.value ?? null;
+}
+
 function rowTime(row: Row, date: string, now: number): number | null | undefined {
   const stamp = numeric(row.QUOTE_STAMP);
   const ms = stamp ? stamp * 1000 : null;
@@ -161,21 +167,24 @@ export async function fetchEastmoneyIndustryBoards(
   const flowRows: DatedRows<FlowItem> = new Map();
   for (const row of raw) {
     const code = row.INDEX_CODE;
+    if (typeof code !== 'string' || !/^BK\d{4,}$/.test(code)) continue;
     const name = typeof row.BOARD_NAME === 'string' ? row.BOARD_NAME.trim() : '';
     const time = rowTime(row, tradeDate, now);
     if (!name || name === '-' || name === '--' || time === undefined) continue;
     const changePercent = numeric(row.CHANGE_RATE);
-    const netInflowYuan = numeric(row.MAIN_NETINFLOW);
-    const extraLarge = numeric(row.EXTRA_LARGE);
-    const large = numeric(row.LARGE);
+    const net = yuanCents(row.MAIN_NETINFLOW);
+    const extraLarge = yuanCents(row.EXTRA_LARGE);
+    const large = yuanCents(row.LARGE);
     if (changePercent !== null) add(priceRows, { code, name, changePercent }, time);
     if (
-      netInflowYuan !== null &&
+      net !== null &&
       extraLarge !== null &&
       large !== null &&
-      Math.abs(netInflowYuan - (extraLarge + large)) <= 0.02
+      net >= extraLarge + large - 2n &&
+      net <= extraLarge + large + 2n &&
+      Number.isSafeInteger(Number(net))
     )
-      add(flowRows, { code, name, netInflowYuan }, time);
+      add(flowRows, { code, name, netInflowYuan: Number(net) / 100 }, time);
   }
   const industry = snapshot(priceRows, raw.length);
   const flow = snapshot(flowRows, raw.length);

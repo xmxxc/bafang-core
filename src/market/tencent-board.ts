@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { divRound } from '../fixed-point';
 import type { Clock } from '../clock';
 import { EXCHANGES, type BoardSnapshot, type Exchange, type StockQuote } from './board-data';
 import { parseDecimal } from './quote';
@@ -113,7 +114,13 @@ export async function fetchTencentStockBoard(
       )
         continue;
       const direction = price === previousClose ? 0 : price > previousClose ? 1 : -1;
-      if (changePercent !== 0 && Math.sign(changePercent) !== direction) continue;
+      const expected = Number(divRound((price - previousClose) * 10_000n, previousClose));
+      // 两位百分比在半分位可因上游舍入规则相差一个最小单位。
+      if (
+        (changePercent !== 0 && Math.sign(changePercent) !== direction) ||
+        Math.abs(changePercent * 100 - expected) > 1.000001
+      )
+        continue;
       rows.push({ code, name, exchange, changePercent, direction });
       quoteTime = Math.max(quoteTime, time.at.getTime());
     }
