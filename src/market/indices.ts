@@ -236,22 +236,23 @@ export function indexCollectionSession(market: IndexMarket, now: Date, deps: Ind
   const calendar = calendarOf(market, deps);
   const session = sessionOf(market, now, deps);
   const minute = shanghaiMinutesOfDay(now);
-  const today = shanghaiDate(now);
   const tradingDay = calendar.isTradingDay(now);
   const afternoon = session.boundaries.length === 2 || minute >= session.boundaries[2]!;
   const morning = minute < session.boundaries[1]!;
   const live =
     tradingDay && minute >= session.open && minute < session.close && (morning || afternoon);
-  const closing = tradingDay && minute >= session.close && minute < session.close + 10;
   const tradeDate = sessionDate(market, now, deps);
-  if (!calendar.isTradingDay(new Date(tradeDate + 'T12:00:00+08:00'))) return null;
-  const dayStart = Date.parse(today + 'T00:00:00+08:00');
-  return { tradeDate, live, closing, closeAt: dayStart + session.close * MINUTE_MS };
+  const dayStart = new Date(tradeDate + 'T00:00:00+08:00');
+  if (!calendar.isTradingDay(dayStart)) return null;
+  const closeAt = dayStart.getTime() + sessionOf(market, dayStart, deps).close * MINUTE_MS;
+  // 港股收市竞价在最后两分钟内随机结束。
+  const finalQuoteAt = closeAt - (market === 'hk' ? 2 * MINUTE_MS : 0);
+  return { tradeDate, live, closeAt, finalQuoteAt };
 }
 
 export async function collectMarketIndices(
   indices: readonly IndexDefinition[],
-  dates: ReadonlyMap<IndexMarket, string>,
+  sessions: ReadonlyMap<IndexMarket, ReturnType<typeof indexCollectionSession>>,
   now: Date,
   deps: IndexServiceDeps,
 ): Promise<SnapshotEntry[]> {
@@ -260,10 +261,14 @@ export async function collectMarketIndices(
     indices,
     now,
     { ...deps, upstream: withDeadline(deps.upstream, 20_000) },
-    (index, quote) =>
-      quote && quote.tradeDate === dates.get(index.market) && quote.time <= deps.clock.now()
-        ? quote
-        : null,
+    (index, quote) => {
+      const session = sessions.get(index.market);
+      if (!quote || !session || quote.tradeDate !== session.tradeDate) return null;
+      const time = quote.time.getTime();
+      if (time > deps.clock.now().getTime()) return null;
+      if (now.getTime() >= session.closeAt && time < session.finalQuoteAt) return null;
+      return quote;
+    },
   );
   return resolved.flatMap((result, i) => {
     if (!result.quote) return [];

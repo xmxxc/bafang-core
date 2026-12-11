@@ -9,6 +9,7 @@ export const SnapshotSchema = z.object({
   tradeDate: z.iso.date(),
   quoteTime: z.iso.datetime().nullable(),
   collectedAt: z.iso.datetime(),
+  startedAt: z.iso.datetime().optional(),
   exchangeTimes: z.array(z.iso.datetime()).optional(),
   payload: z.unknown(),
 });

@@ -67,7 +67,42 @@ function report(rows: object[], count = rows.length, pages = 1) {
   return JSON.stringify({ success: true, code: 0, result: { pages, count, data: rows } });
 }
 
-function scenario(override: (url: URL) => Promise<string | void> = async () => undefined) {
+async function seedBreadth(
+  store: ReturnType<typeof memoryMarketSnapshots>,
+  tradeDate: string,
+  quoteTime: string,
+  invalid: object = {},
+) {
+  const metadata = { tradeDate, quoteTime };
+  await store.claim(1, 'fixture');
+  await store.publish('fixture', [
+    [
+      'breadth:sh',
+      {
+        ...metadata,
+        collectedAt: quoteTime,
+        payload: {
+          ...metadata,
+          time: quoteTime,
+          source: 'tencent',
+          scope: 'sh',
+          up: 1,
+          down: 0,
+          flat: 0,
+          total: 1,
+          excluded: 0,
+          ...invalid,
+        },
+      },
+    ],
+  ]);
+  await store.release('fixture');
+}
+
+function scenario(
+  override: (url: URL) => Promise<string | void> = async () => undefined,
+  store = memoryMarketSnapshots(),
+) {
   let time = new Date(now);
   const fetchText = vi.fn(async ({ url }: { url: string }) => {
     const parsed = new URL(url);
@@ -100,7 +135,7 @@ function scenario(override: (url: URL) => Promise<string | void> = async () => u
   const app = createApp({
     clock: { now: () => time },
     tradingCalendar: new ChineseTradingCalendar([]),
-    publicMarketStore: memoryMarketSnapshots(),
+    publicMarketStore: store,
     upstream: {
       fetchText: (request) => {
         const url = new URL(request.url);
@@ -123,6 +158,82 @@ function scenario(override: (url: URL) => Promise<string | void> = async () => u
 }
 
 describe('首页行情 HTTP 接口', () => {
+  it.each([
+    { scope: 'sz' },
+    { up: 2 },
+    { up: 0, total: 0 },
+    { source: 'eastmoney' },
+    { tradeDate: '2026-12-10' },
+    { quoteTime: '2026-12-11T06:59:00Z' },
+  ])('拒绝沪市家数快照的错误内容 %j', async (invalid) => {
+    const store = memoryMarketSnapshots();
+    await seedBreadth(store, '2026-12-11', quote, invalid);
+    const { app, fetchText } = scenario(undefined, store);
+    const response = await app.request(paths.breadth + '?scope=sh');
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: { code: 'upstream_unavailable' } });
+    expect(fetchText).not.toHaveBeenCalled();
+  });
+
+  it('15:11 上游恢复后补齐 A 股收盘快照，随后保留各模块时间', async () => {
+    const store = memoryMarketSnapshots();
+    await seedBreadth(store, '2026-12-11', '2026-12-11T06:59:00Z');
+    let offline = true;
+    const { app, refresh, fetchText, setTime } = scenario(async () => {
+      if (offline) throw new UpstreamError('timeout', 'fixture outage');
+    }, store);
+    for (let minute = 0; minute <= 10; minute++) {
+      setTime(`2026-12-11T07:${String(minute).padStart(2, '0')}:00Z`);
+      await refresh();
+    }
+    expect((await app.request(paths.breadth)).status).toBe(502);
+    expect(await (await app.request(paths.breadth + '?scope=sh')).json()).toMatchObject({
+      quoteTime: '2026-12-11T06:59:00Z',
+    });
+    offline = false;
+    setTime('2026-12-11T07:11:00Z');
+    await refresh();
+    for (const path of Object.values(paths)) {
+      expect(await (await app.request(path)).json()).toMatchObject({
+        tradeDate: '2026-12-11',
+        quoteTime: quote,
+      });
+    }
+    expect(await (await app.request(paths.breadth + '?scope=sh')).json()).toMatchObject({
+      quoteTime: quote,
+    });
+    fetchText.mockClear();
+    setTime('2026-12-11T07:12:00Z');
+    await refresh();
+    expect(fetchText).not.toHaveBeenCalled();
+  });
+
+  it('错过整个交易日后用前一交易日遗留的快照识别待补模块', async () => {
+    const store = memoryMarketSnapshots();
+    await seedBreadth(store, '2026-12-10', '2026-12-10T07:00:00.000Z');
+    const { app, refresh, setTime } = scenario(undefined, store);
+    setTime('2026-12-14T01:08:00Z');
+    await refresh();
+    expect(await (await app.request(paths.breadth + '?scope=sh')).json()).toMatchObject({
+      tradeDate: '2026-12-11',
+      quoteTime: quote,
+    });
+  });
+
+  it('休市期间坏数据按 15 分钟节奏重试', async () => {
+    const { refresh, fetchText, setTime } = scenario(async () => '');
+    setTime('2026-12-12T03:02:00Z');
+    await refresh();
+    expect(fetchText).toHaveBeenCalled();
+    fetchText.mockClear();
+    setTime('2026-12-12T03:03:00Z');
+    await refresh();
+    expect(fetchText).not.toHaveBeenCalled();
+    setTime('2026-12-12T03:15:00Z');
+    await refresh();
+    expect(fetchText).toHaveBeenCalled();
+  });
+
   it('逐行剔除缺代码行业并按整数分核验两分钱边界', async () => {
     const { app, refresh } = scenario(async (url) => {
       if (!url.searchParams.has('extraCols')) return;

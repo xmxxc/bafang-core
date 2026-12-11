@@ -1,4 +1,5 @@
 import { createClient } from '@redis/client';
+import { setTimeout as delay } from 'node:timers/promises';
 import { SnapshotSchema, type SnapshotStore } from './snapshot-store';
 
 const PREFIX = 'bafang:public-market:v1:';
@@ -43,17 +44,32 @@ const PUBLISH = `
   return 1
 `;
 
-export function createRedisSnapshotStore(url: string): SnapshotStore & { close(): void } {
+export function createRedisSnapshotStore(url: string): SnapshotStore & {
+  initialConnection: Promise<void>;
+  close(): void;
+} {
   const client = createClient({
     url,
     disableOfflineQueue: true,
-    commandOptions: { timeout: 1_000 },
-    socket: { connectTimeout: 1_000 },
+    // A late reply stays in the client's queue until it arrives or the socket closes.
+    commandsQueueMaxLength: 128,
+    commandOptions: { timeout: 1_000, rejectInFlight: true },
+    socket: {
+      connectTimeout: 1_000,
+      socketTimeout: 90_000,
+      // node-redis otherwise gives up on an idle socket timeout, including a stalled handshake.
+      reconnectStrategy: (retries) =>
+        Math.min(50 * 2 ** retries, 2_000) + Math.floor(Math.random() * 200),
+    },
   });
   // Reconnect automatically. Keep Redis URLs and server errors out of public responses and logs.
   client.on('error', () => {});
-  void client.connect().catch(() => console.warn('[bafang-core] market Redis connection ended'));
+  const connected = client.connect().then(
+    () => undefined,
+    () => undefined,
+  );
   return {
+    initialConnection: Promise.race([connected, delay(1_500, undefined, { ref: false })]),
     async read(keys) {
       if (keys.length === 0) return [];
       const results = await client.mGet(keys.map((key) => PREFIX + key));
@@ -67,6 +83,8 @@ export function createRedisSnapshotStore(url: string): SnapshotStore & { close()
       });
     },
     async claim(minute, token) {
+      // A timed-out claim may still execute. Only a confirmed owner collects, and Redis
+      // expires the lease. PUBLISH and RELEASE both require the current owner's token.
       return (
         (await client.eval(CLAIM, {
           keys: [LEASE, PREFIX + 'minute:' + minute],

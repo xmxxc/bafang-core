@@ -46,7 +46,6 @@ jobs:
           --health-retries 10
 
     env:
-      MARKET_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/14
       PGHOST: localhost
       PGPORT: 5432
       PGUSER: test_bafang
@@ -84,6 +83,8 @@ jobs:
         run: pnpm typecheck
 
       - name: Test
+        env:
+          MARKET_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/14
         run: pnpm test
 
       - name: OpenAPI contract check

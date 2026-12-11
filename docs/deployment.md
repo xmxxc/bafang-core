@@ -388,8 +388,8 @@ $L down -v   # 用完删除容器和数据卷
    - 先确保 postgres 运行并健康（已停止的会被启动，最多等 120 秒），再以超级用户 `postgres` 把业务库备份到 `backups/pre-deploy-<UTC 时间>-<标签>.dump`。数据库起不来或备份失败都拒绝部署，core 不切换；
    - 先用新镜像单独执行一次性迁移服务（`run --rm migrate`），以它的退出码为准。**迁移失败时旧 core 容器没有动过、继续服务**：记录 `migrate-failed`，workflow 失败，不回滚。之所以单独先跑：直接 `up core` 时 Compose 会先删掉旧 core、建好新容器，再执行 migrate，迁移失败时旧版本已经停了；
    - 迁移成功后以新标签执行 `up -d --no-build -t 40 core`（Compose 会再跑一次 migrate，已执行过的迁移不会重跑）。替换时旧 core 最多有 40 秒排空在途请求（见"停止与排空"）；
-   - 在容器内轮询 `/v1/health`，按实际经过的时间计算上限：默认 180 秒，从 `up` 返回后起算，旧 core 排空的时间不占用这份预算；单次请求最多 5 秒且不超过剩余时间。通过后启用本次 `compose.prod.market.yaml`，并把 `BAFANG_CORE_IMAGE`、`BAFANG_CORE_TAG` 写回 `.env.production`（已有该行则原地替换，否则另起一行追加；其他行不变，文件没有末尾换行也可以），之后手动执行 `dc` 也是新版本；
-   - 新 core 未能创建、启动，或健康检查不过：打印 core 与迁移日志，停止 core（同样带 `-t 40`），用 `bafang-core:rollback` 以 `up -d --no-build core` 重建容器，复检上限默认 120 秒，然后让 workflow 失败。回滚通过后 `.env.production` 一律改写为 `bafang-core:rollback`：原来写的标签可能已被同名新镜像覆盖（包括连续几次失败部署的情况），之后手动执行 `dc` 会起坏镜像。成功部署和成功回滚后，脚本都会核对 `.env.production` 展开出的镜像 ID 与运行中 core 的镜像 ID 一致，不一致就报错。
+   - 在新 core 容器内轮询 `/v1/health`，并用镜像内的 Redis 客户端按该容器的 `MARKET_REDIS_URL` 握手、认证、选择数据库并执行 `PING`。Redis 探针自身最多运行 2.5 秒，两个检查共用从 `up` 返回后起算的墙钟预算，默认 180 秒。两项通过后启用本次 `compose.prod.market.yaml`，把 `BAFANG_CORE_IMAGE`、`BAFANG_CORE_TAG` 写回 `.env.production`，之后手动执行 `dc` 也会使用新版本。
+   - 新 core 创建、启动或检查失败时，打印 core 与迁移日志，停止 core（带 `-t 40`），用部署前的 Compose 文件和 `bafang-core:rollback` 重建容器。回滚的复检只调用 `/v1/health`，默认上限 120 秒，兼容没有 Redis 探针的旧镜像。回滚通过后将镜像写回 `.env.production` 并以非零退出。成功部署和成功回滚都会核对持久配置与运行容器的镜像 ID。
 4. 每次结果追加到部署目录的 `deploy-history.log`（`deployed` / `redis-failed` / `migrate-failed` / `failed` / `rolled-back` / `rollback-failed`，回滚行记"原标签@镜像 ID"）。
 
 标签 `rollback` 保留给回滚目标，不能用作部署标签。VPS 上需要 Docker Compose v2.17 及以上（`up --wait-timeout`）和 `timeout` 命令（coreutils 或 busybox，常见发行版自带）。
@@ -421,7 +421,11 @@ dc config --quiet && rm -rf incoming
 
 `redis` 只加入 `market` 内部网络，只有 core 同时连接该网络和应用网络。Compose 不发布 Redis 端口，无需更改 VPS 防火墙，也无需为现有 `.env.production` 新增 Redis 配置。
 
-Redis 将快照写入 `market_redis_data`，容器重启及 core 版本切换共用此卷。保留卷即可保留快照。用 `dc exec -T redis redis-cli ping` 检查连通性，从 HTTP 响应的 `tradeDate` 和 `quoteTime` 确认行情时间。冷部署由后台引导，用已有沪港交易日历判断时段。家数和榜单在 Redis 无可用快照时返回 502，指数以缺失项返回。Redis 运行期故障期间，`/v1/health` 仍反映 PostgreSQL 连通性，个人接口独立工作。
+Redis 将快照写入 `market_redis_data`，容器重启及 core 版本切换共用此卷。用 `dc exec -T core node --import tsx src/market/redis-probe.ts` 检查 core 到 Redis 的连通性，从 HTTP 响应的 `tradeDate` 和 `quoteTime` 确认行情时间。家数和榜单在 Redis 无可用快照时返回 502，指数以缺失项返回。Redis 运行期故障期间，`/v1/health` 仍反映 PostgreSQL 连通性，个人接口独立工作。
+
+后台按沪港各自的交易日历采集。盘中每分钟刷新，午休保留当天有效快照。缺收盘快照时补采最近应有的交易日。收盘后前 30 分钟每分钟重试，其后每逢 15 分钟整点重试，进程首次遇到待补时可立即尝试。港股含半日市，收市后至少发起一次采集，允许采用收市竞价最后两分钟的有效报价。各模块收齐后停止补采，保留真实行情时间，行业报表只有交易日时 `quoteTime` 仍为 `null`。
+
+启动时只让后台首轮采集等 Redis 握手，最多 1.5 秒。Redis 命令最多等 1 秒，包含已发命令等待回复的时间。客户端断线后自动重连，后台按调度继续。Redis 可能已经执行超时命令，采集只在确认取得租约后开始，过期租约的持有者无法发布或释放新租约。
 
 ### 开通
 

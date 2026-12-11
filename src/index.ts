@@ -68,7 +68,11 @@ const stopRecurringPlanScheduler = app.recurringPlans
   ? startRecurringPlanScheduler(app.recurringPlans)
   : () => undefined;
 const stopMarketScheduler = app.refreshPublicMarket
-  ? startPublicMarketScheduler(app.refreshPublicMarket, () => clock.now())
+  ? startPublicMarketScheduler(
+      app.refreshPublicMarket,
+      () => clock.now(),
+      marketStore?.initialConnection,
+    )
   : () => undefined;
 installShutdownHandlers(
   server,

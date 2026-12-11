@@ -20,7 +20,7 @@
 #      不能直接 `up core` 了事：Compose 会先删掉旧 core、建好新容器，再跑 migrate，迁移失败时旧版本已经停了
 #   4. 迁移成功后用环境变量覆盖 BAFANG_CORE_IMAGE / BAFANG_CORE_TAG 执行 `up -d --no-build -t 40 core`
 #      （Compose 会再跑一次 migrate，已执行过的迁移不会重跑；旧 core 有 40 秒排空在途请求）
-#   5. 在容器内轮询 /v1/health，按墙钟截止时间判断：部署检查默认 180 秒，单次请求最多 5 秒且不超过剩余时间。
+#   5. 在新 core 容器内轮询 /v1/health 和实际 MARKET_REDIS_URL，部署检查的墙钟上限默认 180 秒。
 #      截止时间从 up 返回后起算，旧 core 排空的时间不占用检查预算
 #   6. 通过：启用行情覆盖文件，并把新镜像名、标签写回 .env.production
 #      core 创建/启动失败或健康检查不过：打印日志，停止 core（同样 40 秒宽限），用 <镜像名>:rollback 重建容器并复检（默认 120 秒），
@@ -118,18 +118,22 @@ switch_to() {
   BAFANG_CORE_IMAGE=$1 BAFANG_CORE_TAG=$2 dc up -d --no-build -t "$CORE_STOP_TIMEOUT" core
 }
 
-# wait_healthy <秒数>：从调用时起算墙钟截止时间。单次请求（含 docker compose exec 开销，由 timeout 限住）
+# wait_healthy <秒数> [redis]：从调用时起算墙钟截止时间。单次请求（含 docker compose exec 开销，由 timeout 限住）
 # 和间隔都不超过剩余时间，总耗时不超过上限（另加进程收尾的少许误差）。
-# 这里不能经 dc()（timeout 只能执行外部命令，不能执行 shell 函数），所以用已固定的 compose_files 就地展开。
+probe_core() {
+  left=$((deadline - $(now)))
+  [ "$left" -gt 0 ] || return 1
+  # timeout 只能执行外部命令，所以这里展开已固定的 compose_files。
+  # shellcheck disable=SC2086
+  timeout "$(min 10 "$left")" docker compose $compose_files --env-file .env.production \
+    exec -T core "$@" </dev/null >/dev/null 2>&1
+}
+
 wait_healthy() {
   deadline=$(($(now) + $1))
   while :; do
-    left=$((deadline - $(now)))
-    [ "$left" -gt 0 ] || return 1
-    # shellcheck disable=SC2086 # $compose_files 是待展开的 -f 参数
-    if timeout "$(min 10 "$left")" docker compose $compose_files --env-file .env.production \
-      exec -T core wget -q -T "$(min 5 "$left")" -O /dev/null "http://127.0.0.1:3000/v1/health" \
-      </dev/null >/dev/null 2>&1; then
+    if probe_core wget -q -T 5 -O /dev/null "http://127.0.0.1:3000/v1/health" &&
+      { [ "${2:-}" != redis ] || probe_core node --import tsx src/market/redis-probe.ts; }; then
       return 0
     fi
     left=$((deadline - $(now)))
@@ -254,7 +258,7 @@ main() {
 
   log "切换到 $image:$tag，健康检查上限 ${health_timeout}s"
   if switch_to "$image" "$tag"; then
-    if wait_healthy "$health_timeout" && mv -f "$MARKET_INCOMING" "$MARKET_ACTIVE"; then
+    if wait_healthy "$health_timeout" redis && mv -f "$MARKET_INCOMING" "$MARKET_ACTIVE"; then
       compose_files="$base_files -f $MARKET_ACTIVE"
       persist BAFANG_CORE_IMAGE "$image"
       persist BAFANG_CORE_TAG "$tag"
@@ -263,7 +267,7 @@ main() {
       log "健康检查通过，已部署 $image:$tag"
       return 0
     fi
-    log "新版本 $image:$tag 在 ${health_timeout}s 内未通过健康检查，最近日志："
+    log "新版本 $image:$tag 在 ${health_timeout}s 内未通过 PostgreSQL 与 core 到 Redis 的检查，最近日志："
   else
     log "切换到 $image:$tag 失败（core 未能创建或启动），最近日志："
   fi
